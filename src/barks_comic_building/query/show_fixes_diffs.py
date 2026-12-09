@@ -97,7 +97,7 @@ def get_image_diffs(
             cv.rectangle(image1, (x, y), (x + w, y + h), srce_rect_color, rect_line_thickness)  # ty: ignore[no-matching-overload]
             cv.rectangle(image2, (x, y), (x + w, y + h), fixed_rect_color, rect_line_thickness)  # ty: ignore[no-matching-overload]
 
-    return score, num_diff_areas, image1, image2  # ty: ignore[invalid-return-type]
+    return score, num_diff_areas, image1, image2  # ty: ignore[invalid-explicit-return]
 
 
 def show_diffs_for_title(

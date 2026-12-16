@@ -261,6 +261,19 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   *Big-Top Bedlam*. With stored outlines it could crop to a panel's outline by default, and that
   argument would be needed only for something other than whole panels. Confirm first that the
   wiki's page images are the restored pages the outlines are measured on.
+
+  **Done 2026-12-17**, `barks-wiki` `e12ec272` and `0367443e`. The index (`history_index.py`)
+  keeps each page's outlines, and the build crops a panel to its own, draws it on the pick
+  sheet and finds the panel a head is in by it. The page images are the restored pages: a
+  crop by box of 9/076 panel 3 set off the build's "edge runs through ink" warning, and the
+  crop by outline does not. All 99 figures were identical to the byte before and after.
+
+  The index also had to learn about **renumbering**, which this plan had not thought of: the
+  chapters name panels by number, so a page that gains a panel silently changes what a
+  figure shows. Before it overwrites `pages.json` the index pairs old boxes with new and
+  stops if any `!panel`, `!picture`, `+thumb` or heights row would name a different panel,
+  printing what each should say. 23 pages had changed since the index of 24 October; no
+  line named a renumbered panel. The wiki has a small test suite since.
 - **OCR crops** (`vision_prep`): blank out what lies outside the outline, so panel 1 does not show
   the top of panel 2.
 - **Text to panel** (`gemini_grouper`, `vision_seed`, `ocr_check`): test against the outline. These

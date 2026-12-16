@@ -11,7 +11,11 @@
 >   `cc48af73`; here, `0fa723a`. Page 062 was switched on 2026-12-16: `bounded/062-outlines.json`
 >   written and `062.json` regenerated. Still to do: look at it in `barks-show-panel-bounds`,
 >   rebuild *The Forbidium Money Bin*, and sync the panel segments to the reader.)
-> - [ ] Stage 4 (optional): a second page
+> - [ ] Stage 4 (optional): a second page (volume 9 page 076 was switched on 2026-12-16:
+>   `bounded/076-outlines.json` written from a painted copy and `076.json` regenerated. The
+>   old `076.jpg` and the painted copy are set aside in the volume's fixes scraps, under
+>   `images/bounded/`. Still to do: look at it in `barks-show-panel-bounds`, rebuild
+>   *Vacation Time*, sync the panel segments to the reader, then delete the old `076.jpg`.)
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
 ## The problem
@@ -210,6 +214,13 @@ Two candidates. Both need a gutter repaired before they trace correctly.
   with `--panels 7`. Move `bounded/076.jpg` out of the directory before bounding the page, as a
   page cannot have both, and delete it once the result has been checked. The panel count does
   not change, so the numbering holds.
+
+  As done: the gutter was painted in its own colour between the two panels' edges from y=795
+  to y=895, three pixels in from each edge. The trace then gave seven outlines and the
+  validator found no fault. Panel 4's outline has 11 points because two stars leave the
+  panel: one tip rises 18 pixels above its top edge near x=1424, and one reaches 25 pixels
+  into the gutter near y=1000. They are what was traced and were left in. The overall bounds
+  moved from `[235, 195, 2053, 2855]` to `[239, 197, 2050, 2853]`.
 - **21/024.** Paint the gutter through the tree's tip and trace with `--panels 7`. If the inset
   is confirmed as a panel the stored segments lack, this page has a real fault that outlines
   fix. But the page then goes from 6 panels to 7, so panels 5 and 6 are renumbered. Anything

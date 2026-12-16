@@ -1,13 +1,13 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16; nothing built.** Tick a stage off here, with its commit, as
-> it lands.
+> Status: **proposed 2026-12-16, revised the same day after review; nothing built.** Tick a stage
+> off here, with its commit, as it lands.
 >
-> - [ ] Stage 1: trace outlines for pages that opt in
+> - [ ] Stage 1: trace outlines into an override file, and read it when bounding
 > - [ ] Stage 2: validate them, and notice when they are stale
 > - [ ] Stage 3: show them, then switch on volume 22 page 062
-> - [ ] Stage 4 (optional): volume 9 page 076
-> - [ ] Stage 5 (deferred): use them in `barks-ocr`
+> - [ ] Stage 4 (optional): a second page
+> - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
 ## The problem
 
@@ -30,8 +30,10 @@ reduce the contours to rectangles. Running only that step on the restored pages 
 
 | Page | Outlines | Result |
 |---|---|---|
-| 22/062 | 5 of 5 | All correct, no override needed |
+| 22/062 | 5 of 5 | All correct, no repair needed |
+| 8/048 | 8 of 8 | All correct by eye, no repair needed |
 | 9/076 | 6 for 7 panels | Panels 3 and 4 are joined where "SPLAT!" crosses their gutter |
+| 21/024 | 6 for 7 panels | Two panels are joined where the tree's tip crosses their gutter |
 
 **It cannot be switched on everywhere.** Over 5,714 restored pages that have a segments file:
 
@@ -46,30 +48,63 @@ Those 603 are not 603 shaped pages. In a random 12 of them, about 3 had genuinel
 breaking a border. So **a matching count does not prove the outlines are right**: each page has to
 be looked at.
 
+Page 21/024 shows how little a count says. Its trace and its stored segments both have 6 panels,
+and both are wrong, in different ways: the trace joins two panels, and the stored segments have
+no panel for the small inset at the bottom. (The inset was seen on a reduced overlay. Confirm it
+on the full page before acting on it.)
+
+**So what a person approves has to be what is kept.** An outline is only known to be right once
+somebody has looked at it. If the bounding run traced the page afresh each time, a later
+`--force` run would replace the approved outlines with whatever the page traces to that day, and
+only a changed count would be noticed. The outlines are therefore written to an override file
+once, checked, and read from then on. This is how `bounded/NNN.jpg` already works.
+
 **Numbering survives.** Sorting the outlines' boxes with `sort_panels_in_reading_order` keeps
 today's order on both pages. On 9/076 (with panels 3 and 4 split by hand) it is close: panel 3 is
 304 pixels below panel 1 and the tier tolerance is 299.
 
 **Overall bounds**, which the comic build uses to place the page: identical on 22/062. On 9/076
-each edge moves in by 2 or 3 pixels, so that page's built image would change slightly.
+each edge moves in by 2 or 3 pixels, and on 8/048 the right edge moves in by 5, so those pages'
+built images would change slightly.
+
+**The simplifying tolerance should be a fixed number of pixels.** The first trace used 0.6% of
+each outline's length, which is 17 to 32 pixels on these panels. That left the simplified outline
+up to 17 pixels from the traced one on 8/048 (panels 2 and 3). A fixed 6 pixels keeps every
+outline within 6, for at most two more points on a clean panel. The boxes and overall bounds
+above are the same either way.
 
 ## Design
 
-- **Opt in per page** with `bounded/NNN-outlines.json`, holding the expected count: `{"panels": 5}`.
-  If the trace finds a different number, the page fails and nothing is written.
+- **Opt in per page** with `bounded/NNN-outlines.json`: a JSON list with one outline per panel,
+  each a list of `[x, y]` points in page pixels. The file is the source of truth.
+- **A trace command writes that file.** It traces the restored page, or a painted copy given with
+  `--image`, and takes the expected panel count. If the trace finds a different number, it fails
+  and writes nothing. It will not overwrite an existing file without `--force`, because the file
+  may have been edited by hand.
+- **A joined gutter is repaired** by painting the gutter back on a copy of the page and tracing
+  that, or by editing the points. The copy does not need to be kept.
+- **Bounding an opted-in page does not run Kumiko.** It reads the outlines, takes each panel's box
+  from its outline, sorts the boxes, applies any `NNN-panel-order.json`, and carries each outline
+  along with its box. The segments file gets `size`, `numbering`, `panels`, `outlines` and
+  `overall_bounds`. It has no `filename`, `gutters` or `license`; nothing in the four repos reads
+  those.
 - **Segments file:** a new optional `outlines` key, one list of `[x, y]` points per panel, in the
   same order as `panels`.
 - **`panels` stays `[x, y, w, h]`**, so existing readers keep working. On an opted-in page each box
   is the full rectangle around its outline, so boxes may overlap.
-- **Source image:** the same one Kumiko is given, i.e. `bounded/NNN.jpg` if there is one, otherwise
-  the restored page. A broken gutter is repaired by painting it back in that JPG.
-- **Every other page is untouched:** no marker, no `outlines` key, same output as now.
+- **A page has `NNN.jpg` or `NNN-outlines.json`, not both.** Having both is an error.
+  `NNN-overall-bounds-only.jpg` now needs one or the other, where it used to need `NNN.jpg`.
+- **Every other page is untouched:** no outlines file, no `outlines` key, same output as now.
 
-The tracing needs OpenCV, which the reader deliberately does not ship. So the tracing lives in this
-repo, and `comic-utils` gets only the constants and the pure geometry. The Kumiko checkout is third
-party and is not modified.
+A stored outline does not follow the page if the page is restored again with its art in a
+different place. `NNN.jpg` has the same limit. A change of page size is caught by the existing
+size check.
 
-The trace that produced the results above, for an image of size `W` x `H`:
+Only the tracing needs OpenCV, which the reader deliberately does not ship. So the trace command
+lives in this repo, and everything else is plain geometry in `comic-utils`, next to the code that
+already sorts and orders panels. The Kumiko checkout is third party and is not modified.
+
+The trace, for an image of size `W` x `H`:
 
 ```python
 gray = cv.cvtColor(img, cv.COLOR_BGR2GRAY)
@@ -78,40 +113,73 @@ dy = cv.convertScaleAbs(cv.Sobel(gray, cv.CV_16S, 0, 1, ksize=3))
 _, edges = cv.threshold(cv.addWeighted(dx, 0.5, dy, 0.5, 0), 100, 255, cv.THRESH_BINARY)
 contours, _ = cv.findContours(edges, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
 # Keep contours whose bounding box is over W/10 wide and H/10 high, then simplify each:
-outline = cv.approxPolyDP(contour, 0.006 * cv.arcLength(contour, True), True)
+outline = cv.approxPolyDP(contour, 6.0, True)
 ```
 
 ## Stages
 
-### Stage 1: trace
+Each bullet names its repo: **reader** is `barks-compleat-reader`, which holds `comic-utils` and
+`barks-fantagraphics`; **here** is this repo.
 
-- `comic_utils/comic_consts.py`: `OUTLINES_SUFFIX = "-outlines"`.
-- New `restore/panel_outlines.py` here: read the marker, trace, check the count, return outlines.
-- `restore/batch_panel_bounds.py`: for an opted-in page, run Kumiko as now, then replace `panels`
-  with the outlines' boxes, sort them, apply any `NNN-panel-order.json`, and carry each outline
-  along with its box. Recompute `overall_bounds` unless `NNN-overall-bounds-only.jpg` exists.
-- Tests on small drawn images: an L-shape, a slanted gutter, a wrong count, an order override, and
-  a page with no marker giving exactly today's output.
+### Stage 1: trace and read
+
+- Reader, `comic_utils/comic_consts.py`: `OUTLINES_SUFFIX = "-outlines"`.
+- Reader, `comic_utils/panel_override_files.py`: an `outlines_file` property on
+  `PanelOverrideFiles`. That class already applies the one-pager rule, so a one-pager's outlines
+  are found under its own volume and page.
+- Reader, `comic_utils/panel_segmentation.py`: read an outlines file, and take a box from an
+  outline (`x` and `y` are the smallest coordinates; `w` and `h` reach the largest, inclusive).
+- Reader, `comic_utils/panel_bounding_box_processor.py`: when the page has an outlines file, build
+  the segment info from it as described above. Sorting and the order override stay in
+  `_get_segment_info`'s one place, and now move each outline with its box. Recompute
+  `overall_bounds` unless `NNN-overall-bounds-only.jpg` exists. Update `_check_override_files`
+  for the two rule changes.
+- Here, new `restore/trace_panel_outlines.py` (`barks-trace-panel-outlines`) and a `justfile`
+  recipe: trace, check the count, write the file.
+- Tests on small drawn images: an L-shape, a slanted gutter, a wrong count, an order override,
+  both override files present, and a page with no outlines file giving exactly today's output.
 
 ### Stage 2: validate
 
-- `validate_panel_segments` in `comic_utils/panel_segmentation.py`: one outline per panel, at least
-  3 points each, inside the page, and each box matching its outline.
+- Reader, `validate_panel_segments`: one outline per panel, at least 3 points each, inside the
+  page, and each box matching its outline.
 - Measure overlap between outlines when a page has them, and between boxes otherwise. Page 062's
   boxes overlap by 18% against a limit of 10%; its outlines do not cross. Use Pillow masks, as
   OpenCV is not available there.
-- Staleness: a marker newer than the segments file is reported by `barks-check-build`, like the
-  `NNN.jpg` override. This touches `comic_book.py`, `pages.py` and `comics_integrity.py`.
-- `restore/resort_panel_segments.py`: reorder `outlines` with `panels`, or the two fall out of step.
+- Staleness: an outlines file newer than the segments file is reported by `barks-check-build`,
+  like the `NNN.jpg` override. This touches `comic_book.py` and `pages.py` in the reader, and
+  `panel_segments_are_stale` in `comics_integrity.py` here.
+- Here, `build/panel_override_checks.py`: add the new name to `_OVERRIDE_NAME`. Without this,
+  `barks-check-build` reports every outlines file as "not named as any panel override is".
+  Report a page that has both `NNN.jpg` and `NNN-outlines.json`.
+- Here, `restore/resort_panel_segments.py`: reorder `outlines` with `panels`, or the two fall out
+  of step.
 
 ### Stage 3: show, then switch on 22/062
 
-- `draw_panel_bounds_on_image` draws the outline when there is one, so `just show-panel-bounds`
-  becomes the visual check each page needs.
-- README: document the marker next to the other `bounded/` files.
+- Reader, `barks_fantagraphics/panel_boxes.py`: an optional `outline` on `PanelBox`, read from the
+  segments file. Every later consumer gets outlines from here.
+- Reader, `draw_panel_bounds_on_image` in `barks_fantagraphics/comics_helpers.py`: draw both kinds
+  of panel.
+  - A panel with no outline is drawn as now: its box, with its number in the top right corner.
+  - A panel with an outline gets the outline as the heavy line and its box as a thin line in
+    another colour. The outline is what is being checked. The box is what every reader that
+    does not know about outlines will use, so where it overlaps a neighbour should be visible.
+  - The number goes inside the outline. The box's corner will not always do. On 9/076 the top
+    right corner of panel 3's box is at the panel's apex, where two slanted edges meet, and a
+    number drawn there would straddle the gutter.
+  - `annotate` in `barks-ocr` calls the same function, so it shows outlines too.
+- Here, `query/show_panel_bounds.py` (`barks-show-panel-bounds`): show both kinds, with no new
+  option. It already gets its panels from `TitlePanelBoxes` and draws them with the function
+  above, on both its routes: a title's pages and a one-pager's single page. A title can mix
+  pages with outlines and pages without, and each page is drawn by what its segments file
+  holds. Add tests for a page with outlines, a page without, and a one-pager with outlines.
+  This makes `just show-panel-bounds` the visual check each page needs.
+- README: document the outlines file next to the other `bounded/` files, and the trace command.
 - Data: one new file, `bounded/062-outlines.json`, and one regenerated, `062.json`:
 
   ```bash
+  just trace-outlines 22 062 --panels 5
   just panels 22 -p 62 --force
   just show-panel-bounds 22 062
   ```
@@ -121,33 +189,53 @@ outline = cv.approxPolyDP(contour, 0.006 * cv.arcLength(contour, True), True)
 
 **Done when** panel 2 starts at about y=850, panel 1 keeps the barrel, the panel numbers and
 overall bounds are unchanged, and `barks-check-build` has nothing new to say about the page.
+In `barks-show-panel-bounds`, page 062 shows its five outlines with their boxes, and the pages
+either side of it look exactly as they did.
 
-### Stage 4 (optional): 9/076
+### Stage 4 (optional): a second page
 
-Replace `bounded/076.jpg`, whose drawn rectangles would only trace as rectangles, with a copy of
-the restored page that has the gutter painted through "SPLAT!". Add `076-outlines.json` with
-`{"panels": 7}`. Keep the old JPG until the result has been checked.
+Two candidates. Both need a gutter repaired before they trace correctly.
 
-### Stage 5 (deferred): `barks-ocr`
+- **9/076.** Paint the gutter through "SPLAT!" on a copy of the restored page, trace the copy
+  with `--panels 7`, and delete `bounded/076.jpg` once the result has been checked. The panel
+  count does not change, so the numbering holds.
+- **21/024.** Paint the gutter through the tree's tip and trace with `--panels 7`. If the inset
+  is confirmed as a panel the stored segments lack, this page has a real fault that outlines
+  fix. But the page then goes from 6 panels to 7, so panels 5 and 6 are renumbered. Anything
+  that names a panel of this page by number has to be checked: the OCR groups and any wiki
+  `!panel`.
 
-Nothing here is needed to fix the boxes. Two things would improve:
+### Stage 5 (deferred): the consumers
 
-- **Crops** (`vision_prep`): blank out what lies outside the outline, so panel 1 does not show the
-  top of panel 2.
+Nothing here is needed to fix the boxes. In rough order of value for effort:
+
+- **`barks-wiki` crops** (`crop_panels` in `scripts/history_build.py`). It already crops to
+  polygons typed by hand: `!panel ... outline="222,197 1290,197 ..."` for a slanted page of
+  *Big-Top Bedlam*. With stored outlines it could crop to a panel's outline by default, and that
+  argument would be needed only for something other than whole panels. Confirm first that the
+  wiki's page images are the restored pages the outlines are measured on.
+- **OCR crops** (`vision_prep`): blank out what lies outside the outline, so panel 1 does not show
+  the top of panel 2.
 - **Text to panel** (`gemini_grouper`, `vision_seed`, `ocr_check`): test against the outline. These
-  take the first box that contains the text, and "SOON!" is inside panel 1's box as well as
-  panel 2's. That is already so today, and the stored groups correctly say panel 2; only
-  re-grouping the page would get it wrong.
+  take the first box that contains the text, and "SOON!" is inside panel 1's box today and will
+  be after. The stored groups correctly say panel 2; only re-grouping the page would get it
+  wrong.
+- **Splash pages** (`get_panel_area_fractions` in `barks_fantagraphics/splash_pages.py`): use the
+  outline's area. A box overstates a shaped panel. Neither example page is near the 0.47 line
+  today.
 
 ## To decide
 
-1. Is stage 3 the finish line, or are clean crops and OCR (stage 5) wanted too? Recommended: stop
-   at stage 3.
-2. Is 9/076 worth doing? It has no known fault beyond loose boxes. Recommended: only if stage 3
-   goes well.
+1. Is stage 3 the finish line, or are the consumers (stage 5) wanted too? Recommended: stop at
+   stage 3, and take the wiki crops first if any of stage 5 is done.
+2. Is a second page worth doing? 9/076 has no known fault beyond loose boxes. 21/024 may have a
+   real one, at the cost of renumbering. Recommended: only if stage 3 goes well, and 21/024
+   first if its inset is confirmed.
 
 ## Not planned
 
 - Switching outlines on for every page, for the reason above.
+- Tracing afresh on every bounding run, with only a count in the override file. This was the
+  first design. It would let an unchecked trace replace a checked one.
 - Hand-typed boxes (`NNN-panel-boxes.json`). Considered first; tracing needs no coordinates and
   describes the real shape.

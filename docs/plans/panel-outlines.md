@@ -17,7 +17,9 @@
 >   volume's fixes scraps, under `images/bounded/`. *Vacation Time* was rebuilt and the panel
 >   segments synced to the reader. Volume 21 page 024 was switched on the same day, as a third
 >   page: see its entry under stage 4.)
-> - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
+> - [ ] Stage 5: use them in `barks-wiki` and `barks-ocr` (started 2026-12-16: text is assigned
+>   to a panel by its outline, and panel tags can be re-boxed. Reader `fd288280`; `barks-ocr`
+>   `c537cbe` and `e9a5be3`. Still to do: the wiki's crops, the OCR crops, splash areas.)
 
 ## The problem
 
@@ -263,6 +265,19 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   take the first box that contains the text, and "SOON!" is inside panel 1's box today and will
   be after. The stored groups correctly say panel 2; only re-grouping the page would get it
   wrong.
+
+  **Done 2026-12-16.** It turned out to matter more than that: the boxes round slanted panels
+  overlap, so converting 9/076 put a balloon of panel 3 inside the boxes of panels 1, 3 and 4,
+  and the first-box rule called it panel 1. The four places that asked (`string_replacer` was
+  the fourth) now share one rule, `get_enclosing_panel` in `comic_utils.panel_segmentation`:
+  the panel whose outline wholly holds the text box, or its box where it has no outline. Text
+  that overhangs an outline is unplaced, as text that overhangs a box always was, and the
+  fallbacks for unplaced text are unchanged. Over all 77,160 stored groups the answer changed
+  for three, all on 22/062 and 9/076. `ocr_check`'s measure of how far a box overhangs its
+  panel still goes by the box, which on an outlined page only makes it more lenient.
+- **Panel tags** (`panel_tags` in `barks-ocr`): **done 2026-12-16.** `barks-ocr-panel-tags rebox`
+  moves a page's rows onto its new boxes, pairing old boxes with new by how much they share
+  (`match_panels`). It found 20 pages already out of step before any page had outlines.
 - **Splash pages** (`get_panel_area_fractions` in `barks_fantagraphics/splash_pages.py`): use the
   outline's area. A box overstates a shaped panel. Neither example page is near the 0.47 line
   today.

@@ -184,8 +184,10 @@ Giving a page outlines changes every one of its boxes, and can change how many p
 Two things outside this project keep what the segments said and have to be brought into step:
 
 - **The panel tags** (`Fantagraphics-restored-panel-tags`, written by `barks-ocr`) keep each
-  panel's box, and `barks-ocr` will not load a page whose boxes differ from its segments. Set
-  each row's `box` to the new one, and add or renumber rows if the panel count changed.
+  panel's box, and `barks-ocr` will not load a page whose boxes differ from its segments. From
+  `barks-ocr`, `uv run barks-ocr-panel-tags rebox --volume 9` reports what moved and
+  `--write` moves the rows. A page that gained a panel also needs `--renumber`, and one that
+  lost a panel is left for a hand edit.
 - **The OCR groups and page capture** name panels by number. They only need changing if the
   panels were renumbered.
 

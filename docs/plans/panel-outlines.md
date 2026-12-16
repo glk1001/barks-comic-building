@@ -1,6 +1,6 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built, and the code of stage 3.** Tick a stage
+> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built, and stage 3 but for its last step.** Tick a stage
 > off here, with its commit, as it lands.
 >
 > - [x] Stage 1: trace outlines into an override file, and read it when bounding (reader
@@ -8,8 +8,9 @@
 > - [x] Stage 2: validate them, and notice when they are stale (reader `88b096db`; here, the
 >   commit that ticked this)
 > - [ ] Stage 3: show them, then switch on volume 22 page 062 (the showing is built: reader
->   `cc48af73`; here, the commit that added this note. Page 062 is not switched on yet: no
->   library file has been written.)
+>   `cc48af73`; here, `0fa723a`. Page 062 was switched on 2026-12-16: `bounded/062-outlines.json`
+>   written and `062.json` regenerated. Still to do: look at it in `barks-show-panel-bounds`,
+>   rebuild *The Forbidium Money Bin*, and sync the panel segments to the reader.)
 > - [ ] Stage 4 (optional): a second page
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
@@ -195,6 +196,9 @@ Each bullet names its repo: **reader** is `barks-compleat-reader`, which holds `
 
 **Done when** panel 2 starts at about y=850, panel 1 keeps the barrel, the panel numbers and
 overall bounds are unchanged, and `barks-check-build` has nothing new to say about the page.
+(As of 2026-12-16: panel 2 starts at y=850, the numbers and overall bounds are unchanged, and
+`barks-check-build` reports only that the built comic is older than the new segments, which
+the rebuild clears.)
 In `barks-show-panel-bounds`, page 062 shows its five outlines with their boxes, and the pages
 either side of it look exactly as they did.
 

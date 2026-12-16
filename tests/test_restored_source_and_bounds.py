@@ -15,18 +15,21 @@ are perfectly consistent, so the report used to describe a clean page:
 from __future__ import annotations
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from barks_fantagraphics.pages import SrceDependency
 
 from barks_comic_building.build.comics_integrity import (
+    get_newer_panel_overrides,
     has_restored_file_in_chain,
     panel_segments_are_stale,
 )
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from barks_fantagraphics.comic_book import ComicBook
 
 OLD = 1_700_000_000.0
 NEW = 1_800_000_000.0
@@ -134,3 +137,53 @@ class TestPanelSegmentsAgainstABoundsOverride:
 
         assert not segments.is_file()
         assert not panel_segments_are_stale(segments, bounds)
+
+
+class FakeComic:
+    """A comic that knows only which panel overrides page 117 has."""
+
+    def __init__(self, bounds: Path | None = None, outlines: Path | None = None) -> None:
+        self._bounds = bounds
+        self._outlines = outlines
+
+    def get_final_fixes_panel_bounds_file(self, _page_num: int) -> Path | None:
+        return self._bounds
+
+    def get_final_fixes_panel_outlines_file(self, _page_num: int) -> Path | None:
+        return self._outlines
+
+
+class TestTheOverridesAPagesSegmentsPredate:
+    """Outlines are an override the segments are computed from, as the bounds image is."""
+
+    @pytest.fixture
+    def segments(self, tmp_path: Path) -> Path:
+        return touch_at(tmp_path / "panel-segments" / "vol" / "117.json", OLD)
+
+    @staticmethod
+    def _newer(comic: FakeComic, segments: Path) -> list[Path]:
+        return get_newer_panel_overrides(cast("ComicBook", comic), 117, segments)
+
+    def test_outlines_edited_after_the_segments_were_made(
+        self, segments: Path, tmp_path: Path
+    ) -> None:
+        outlines = touch_at(tmp_path / "bounded" / "117-outlines.json", NEW)
+
+        assert self._newer(FakeComic(outlines=outlines), segments) == [outlines]
+
+    def test_outlines_the_segments_were_made_from_are_fine(
+        self, segments: Path, tmp_path: Path
+    ) -> None:
+        outlines = touch_at(tmp_path / "bounded" / "117-outlines.json", OLD - 1)
+
+        assert self._newer(FakeComic(outlines=outlines), segments) == []
+
+    def test_a_bounds_image_edited_after_the_segments_were_made(
+        self, segments: Path, tmp_path: Path
+    ) -> None:
+        bounds = touch_at(tmp_path / "bounded" / "117.jpg", NEW)
+
+        assert self._newer(FakeComic(bounds=bounds), segments) == [bounds]
+
+    def test_a_page_with_no_override_has_none_to_predate(self, segments: Path) -> None:
+        assert self._newer(FakeComic(), segments) == []

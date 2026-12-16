@@ -71,6 +71,44 @@ class TestGetResortedSegmentInfo:
         assert order == [1, 3, 2, 4]
         assert new_info["overall_bounds"] == [222, 194, 2073, 1514]
 
+    def test_a_pages_outlines_move_with_its_panels(
+        self, override_files: PanelOverrideFiles
+    ) -> None:
+        """Left where they were, each outline would belong to another panel's box."""
+        outlines = [f"the outline of {panel}" for panel in KUMIKO_ORDER]
+
+        result = get_resorted_segment_info({**LEGACY, "outlines": outlines}, override_files)
+
+        assert result is not None
+        new_info, _order = result
+        assert new_info["outlines"] == [f"the outline of {panel}" for panel in READING_ORDER]
+
+    def test_a_page_without_outlines_is_not_given_any(
+        self, override_files: PanelOverrideFiles
+    ) -> None:
+        result = get_resorted_segment_info(LEGACY, override_files)
+
+        assert result is not None
+        assert "outlines" not in result[0]
+
+    def test_outlines_that_do_not_pair_off_with_the_panels_are_left_as_they_are(
+        self, override_files: PanelOverrideFiles
+    ) -> None:
+        result = get_resorted_segment_info({**LEGACY, "outlines": ["one too few"]}, override_files)
+
+        assert result is not None
+        assert result[0]["outlines"] == ["one too few"]
+
+    def test_panels_with_the_same_box_are_not_swapped_back_by_the_order_override(
+        self, override_files: PanelOverrideFiles
+    ) -> None:
+        """Either side of a slanted gutter, already in the order the override asked for."""
+        override_files.panel_order_file.write_text("[2, 1]")
+        same_box = [KUMIKO_ORDER[0], KUMIKO_ORDER[0]]
+        info = {**LEGACY, "panels": same_box, "outlines": ["lower", "upper"]}
+
+        assert get_resorted_segment_info(info, override_files) is None
+
     def test_recomputes_overall_bounds_unless_overridden(
         self, override_files: PanelOverrideFiles
     ) -> None:

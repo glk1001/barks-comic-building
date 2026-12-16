@@ -152,15 +152,37 @@ hand-made panel overrides that `barks-batch-panel-bounds` reads, each under its 
 | File | What it does |
 |---|---|
 | `NNN.jpg` | the panels are found in this image instead of the page |
-| `NNN-overall-bounds-only.jpg` | only the overall bounds come from this image; needs an `NNN.jpg` too |
+| `NNN-outlines.json` | the panels are these outlines, one list of `[x, y]` points per panel; Kumiko is not run |
+| `NNN-overall-bounds-only.jpg` | only the overall bounds come from this image; needs an `NNN.jpg` or an `NNN-outlines.json` too |
 | `NNN-panel-order.json` | renumbers the panels, e.g. `[1, 3, 2]` |
+
+A page has an `NNN.jpg` or an `NNN-outlines.json`, never both. The outlines are for a page a
+rectangle cannot describe: an L-shaped panel with another in its corner, or a slanted gutter.
+Each panel's box is then the rectangle round its outline, so the boxes may overlap, and the
+segments file keeps the outlines beside the boxes under an `outlines` key.
+
+`barks-trace-panel-outlines` makes the file. It is given the number of panels the page has, and
+writes nothing if it finds another number:
+
+```bash
+just trace-outlines 22 062 --panels 5 --dry-run   # report only
+just trace-outlines 22 062 --panels 5
+just panels 22 -p 62 --force
+just show-panel-bounds 22 062
+```
+
+The outlines are a trace, so look at them before trusting them. They are written once and read
+from then on; the command will not replace an existing file without `--force`, because the file
+may have been corrected by hand. Where a drawing crosses a gutter and joins two panels, paint
+the gutter back on a copy of the page and trace that with `--image`.
 
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume
 27 page 36 is always `036.jpg` in volume 27 and `just panels 27 -p 36 --force`.
 
 `barks-check-build` reports an override that nothing reads, and one that looks like another page
-of its volume instead of its own.
+of its volume instead of its own. It also reports an outlines file that is not a list of
+outlines, and one with an `NNN.jpg` of the same page beside it.
 
 ### Upscayled fixes and additions
 
@@ -275,9 +297,10 @@ present and every timestamp along the chain agrees:
 
 - **A restorable page whose source came from outside the restored tree** — the collection fallback
   above. The only trace is which tree the file was in.
-- **Panel segments older than the hand-drawn `bounded/` override they were computed from.** The
-  segments depend on both the override and the restored page, so this is a fork in the chain
-  rather than a link in it, and it is graded separately.
+- **Panel segments older than the hand-made `bounded/` override they were computed from**, which
+  is the page's `NNN.jpg` or its `NNN-outlines.json`. The segments depend on both the override
+  and the restored page, so this is a fork in the chain rather than a link in it, and it is
+  graded separately.
 
 Two things are deliberately **not** timestamp-checked. The `.ini` file is compared by **content
 hash** against the hash recorded in the comic's metadata at build time, because the `.ini` files

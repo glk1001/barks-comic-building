@@ -5,6 +5,10 @@ they typed, and both ways of getting that number wrong are silent. Under a page 
 reads, it does nothing, which looks like a segmenter that ignored it. Under another page it
 is used, and that page gets panels drawn for a different picture: `Collection Day` was one
 panel the size of the page because its override was a drawing of `Art Appreciation`.
+
+An outlines override has two more ways to be wrong, and both stop its page being bounded
+at all, which is not noticed until somebody next bounds it: it can be something other
+than a list of outlines, and it can sit beside a bounds override of the same page.
 """
 
 from __future__ import annotations
@@ -19,9 +23,11 @@ from barks_fantagraphics.comic_book_info import get_panel_override_home
 from comic_utils.comic_consts import (
     JPG_FILE_EXT,
     JSON_FILE_EXT,
+    OUTLINES_SUFFIX,
     OVERALL_BOUNDS_ONLY_SUFFIX,
     PANEL_ORDER_SUFFIX,
 )
+from comic_utils.panel_segmentation import read_panel_outlines
 
 from barks_comic_building.restore.image_checks import (
     get_check_thumbnail,
@@ -42,6 +48,7 @@ _OVERRIDE_NAME = re.compile(
             JPG_FILE_EXT,
             OVERALL_BOUNDS_ONLY_SUFFIX + JPG_FILE_EXT,
             PANEL_ORDER_SUFFIX + JSON_FILE_EXT,
+            OUTLINES_SUFFIX + JSON_FILE_EXT,
         )
     )
     + ")"
@@ -93,8 +100,9 @@ def find_unread_overrides(
                 OverrideFinding(
                     file,
                     "is not named as any panel override is",
-                    f'Name it "NNN{JPG_FILE_EXT}", "NNN{OVERALL_BOUNDS_ONLY_SUFFIX}{JPG_FILE_EXT}"'
-                    f' or "NNN{PANEL_ORDER_SUFFIX}{JSON_FILE_EXT}".',
+                    f'Name it "NNN{JPG_FILE_EXT}", "NNN{OVERALL_BOUNDS_ONLY_SUFFIX}{JPG_FILE_EXT}",'
+                    f' "NNN{PANEL_ORDER_SUFFIX}{JSON_FILE_EXT}"'
+                    f' or "NNN{OUTLINES_SUFFIX}{JSON_FILE_EXT}".',
                 )
             )
             continue
@@ -117,6 +125,53 @@ def find_unread_overrides(
                     file,
                     f"is never read: page {page} is not a panel page of any title",
                     "Check the page number.",
+                )
+            )
+
+    return findings
+
+
+def find_bad_outlines(files: list[Path]) -> list[OverrideFinding]:
+    """Return the outlines overrides that would stop their page being bounded.
+
+    Args:
+        files: The contents of a volume's `bounded/` directory.
+
+    Returns:
+        A finding for each outlines override that is not a list of outlines, and for each
+        that has a bounds override of the same page beside it, in the order given.
+
+    """
+    outlines_ending = OUTLINES_SUFFIX + JSON_FILE_EXT
+    names = {file.name for file in files}
+
+    findings: list[OverrideFinding] = []
+    for file in files:
+        page = get_override_page(file)
+        if page is None or not file.name.endswith(outlines_ending):
+            continue
+
+        try:
+            read_panel_outlines(file)
+        except (OSError, ValueError) as e:
+            findings.append(
+                OverrideFinding(
+                    file,
+                    f"cannot be read as a list of outlines: {e}",
+                    "Fix its points, or trace the page again with"
+                    " barks-trace-panel-outlines --force.",
+                )
+            )
+
+        bounds_name = page + JPG_FILE_EXT
+        if bounds_name in names:
+            findings.append(
+                OverrideFinding(
+                    file,
+                    f'has a bounds override, "{bounds_name}", beside it: a page\'s panels'
+                    f" come from one or the other, and with both it is not bounded at all",
+                    "Move the one that is not wanted out of the directory, then re-run"
+                    " barks-batch-panel-bounds for the page.",
                 )
             )
 

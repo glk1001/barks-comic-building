@@ -15,6 +15,7 @@ from barks_fantagraphics.barks_titles import Titles
 from PIL import Image, ImageDraw
 
 from barks_comic_building.build.panel_override_checks import (
+    find_bad_outlines,
     find_overrides_of_another_page,
     find_unread_overrides,
     get_override_page,
@@ -34,7 +35,8 @@ def _one_pager_table(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestTheNamesAnOverrideMayHave:
     @pytest.mark.parametrize(
-        "name", ["042.jpg", "042-overall-bounds-only.jpg", "042-panel-order.json"]
+        "name",
+        ["042.jpg", "042-overall-bounds-only.jpg", "042-panel-order.json", "042-outlines.json"],
     )
     def test_each_kind_gives_its_page(self, tmp_path: Path, name: str) -> None:
         assert get_override_page(tmp_path / name) == "042"
@@ -45,7 +47,9 @@ class TestTheNamesAnOverrideMayHave:
 
 
 class TestOverridesNothingReads:
-    @pytest.mark.parametrize("name", ["036.jpg", "042-overall-bounds-only.jpg"])
+    @pytest.mark.parametrize(
+        "name", ["036.jpg", "042-overall-bounds-only.jpg", "042-outlines.json"]
+    )
     def test_one_of_a_panel_page_is_fine(self, tmp_path: Path, name: str) -> None:
         assert find_unread_overrides(27, [tmp_path / name], READ_PAGES) == []
 
@@ -90,6 +94,53 @@ def draw_page(path: Path, box: tuple[int, int, int, int], painted_out: int = 0) 
 
 LEFT = (40, 40, 280, 600)
 RIGHT = (360, 40, 600, 600)
+
+
+class TestOutlinesThatStopAPageBeingBounded:
+    @staticmethod
+    def _outlines(bounded_dir: Path, text: str = "[[[0, 0], [9, 0], [9, 9]]]") -> Path:
+        file = bounded_dir / "042-outlines.json"
+        file.write_text(text)
+        return file
+
+    def test_a_list_of_outlines_on_its_own_is_fine(self, tmp_path: Path) -> None:
+        assert find_bad_outlines([self._outlines(tmp_path)]) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            pytest.param('{"panels": 5}', id="the count the first design kept"),
+            pytest.param("[[[0, 0], [9, 0]]]", id="an outline of two points"),
+            pytest.param("[[[0, 0], [9, 0], [9, 9]]", id="not json"),
+        ],
+    )
+    def test_one_that_is_not_a_list_of_outlines_is_found(self, tmp_path: Path, text: str) -> None:
+        file = self._outlines(tmp_path, text)
+
+        [finding] = find_bad_outlines([file])
+
+        assert finding.file == file
+        assert "cannot be read as a list of outlines" in finding.fault
+
+    def test_one_beside_a_bounds_override_of_its_page_is_found(self, tmp_path: Path) -> None:
+        file = self._outlines(tmp_path)
+
+        [finding] = find_bad_outlines([tmp_path / "042.jpg", file])
+
+        assert finding.file == file
+        assert '"042.jpg"' in finding.fault
+
+    @pytest.mark.parametrize(
+        "name", ["043.jpg", "042-overall-bounds-only.jpg", "042-panel-order.json"]
+    )
+    def test_any_other_override_beside_it_is_fine(self, tmp_path: Path, name: str) -> None:
+        assert find_bad_outlines([tmp_path / name, self._outlines(tmp_path)]) == []
+
+    def test_only_outlines_are_read(self, tmp_path: Path) -> None:
+        order = tmp_path / "042-panel-order.json"
+        order.write_text("not outlines, and not this check's to read")
+
+        assert find_bad_outlines([order, tmp_path / "042.jpg"]) == []
 
 
 class TestOverridesOfAnotherPage:

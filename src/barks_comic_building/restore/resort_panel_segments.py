@@ -19,11 +19,7 @@ from barks_fantagraphics.comics_utils import get_abbrev_path
 from comic_utils.common_typer_options import LogLevelArg, TitleArg, VolumesArg
 from comic_utils.panel_bounding_box_processor import BoundingBoxProcessor
 from comic_utils.panel_override_files import PanelOverrideFiles
-from comic_utils.panel_segmentation import (
-    apply_panel_order_override,
-    get_min_max_panel_values,
-    sort_panels_in_reading_order,
-)
+from comic_utils.panel_segmentation import get_min_max_panel_values, get_panel_order
 from loguru import logger
 
 from barks_comic_building.cli_setup import get_comic_titles, init_logging
@@ -42,24 +38,32 @@ def get_resorted_segment_info(
 
     Returns:
         ``(new segment info, order)`` where ``order[i]`` is the old 1-based number of the
-        panel now at position ``i``; or None when nothing would move.
+        panel now at position ``i``; or None when nothing would move. A page's outlines,
+        if it has them, are moved with its panels.
 
     """
     panels = [list(p) for p in segment_info["panels"]]
-    sorted_panels = sort_panels_in_reading_order(panels)
     order_override = BoundingBoxProcessor.get_panel_order_override(override_files)
-    if order_override is not None:
-        sorted_panels = apply_panel_order_override(sorted_panels, order_override)
+    positions = get_panel_order(panels, order_override)
+    sorted_panels = [panels[i] for i in positions]
 
+    # By the boxes and not the positions: two panels with the same box - either side of a
+    # slanted gutter - cannot be told apart by it, so a page whose boxes are in order is
+    # in order as far as anyone here can say.
     if sorted_panels == panels:
         return None
 
     new_info = {**segment_info, "panels": sorted_panels}
 
+    # Outlines that do not pair off with the panels are left for the validator to report.
+    outlines = segment_info.get("outlines")
+    if isinstance(outlines, list) and len(outlines) == len(panels):
+        new_info["outlines"] = [outlines[i] for i in positions]
+
     if not override_files.overall_bounds_file.is_file():
         new_info["overall_bounds"] = list(get_min_max_panel_values(new_info))
 
-    return new_info, [panels.index(p) + 1 for p in sorted_panels]
+    return new_info, [i + 1 for i in positions]
 
 
 def resort_segments_file(

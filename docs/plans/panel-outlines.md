@@ -1,11 +1,12 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16, revised the same day after review; stage 1 built.** Tick a stage
+> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built.** Tick a stage
 > off here, with its commit, as it lands.
 >
 > - [x] Stage 1: trace outlines into an override file, and read it when bounding (reader
 >   `e5e909eb`; here, the commit that ticked this)
-> - [ ] Stage 2: validate them, and notice when they are stale
+> - [x] Stage 2: validate them, and notice when they are stale (reader `88b096db`; here, the
+>   commit that ticked this)
 > - [ ] Stage 3: show them, then switch on volume 22 page 062
 > - [ ] Stage 4 (optional): a second page
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
@@ -152,7 +153,8 @@ Each bullet names its repo: **reader** is `barks-compleat-reader`, which holds `
   `panel_segments_are_stale` in `comics_integrity.py` here.
 - Here, `build/panel_override_checks.py`: add the new name to `_OVERRIDE_NAME`. Without this,
   `barks-check-build` reports every outlines file as "not named as any panel override is".
-  Report a page that has both `NNN.jpg` and `NNN-outlines.json`.
+  Report a page that has both `NNN.jpg` and `NNN-outlines.json`, and an outlines file that is
+  not a list of outlines.
 - Here, `restore/resort_panel_segments.py`: reorder `outlines` with `panels`, or the two fall out
   of step.
 
@@ -177,6 +179,7 @@ Each bullet names its repo: **reader** is `barks-compleat-reader`, which holds `
   holds. Add tests for a page with outlines, a page without, and a one-pager with outlines.
   This makes `just show-panel-bounds` the visual check each page needs.
 - README: document the outlines file next to the other `bounded/` files, and the trace command.
+  (Done with stage 2, as the override was already being read.)
 - Data: one new file, `bounded/062-outlines.json`, and one regenerated, `062.json`:
 
   ```bash

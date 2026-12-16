@@ -99,6 +99,7 @@ from barks_comic_building.build.collection_staging import (
 )
 from barks_comic_building.build.panel_override_checks import (
     OverrideFinding,
+    find_bad_outlines,
     find_overrides_of_another_page,
     find_unread_overrides,
 )
@@ -1156,25 +1157,29 @@ def check_panel_segments_file(
     return tuple(get_panel_segments_finding_msg(finding) for finding in findings)
 
 
-def panel_segments_are_stale(segments_file: Path, bounds_file: Path | None) -> bool:
-    """Return whether a panel segments json predates the bounds override it was drawn from.
+def panel_segments_are_stale(segments_file: Path, override_file: Path | None) -> bool:
+    """Return whether a panel segments json predates an override it was computed from.
+
+    The override is the page's hand-drawn bounds image or its outlines: a page has one or
+    the other, and its panels come from whichever it has.
 
     Kept out of the restore chain deliberately. The chain is linear - each stage compared
     against the one before it - but the panel segments are computed from *two* things: the
-    restored page and this hand-drawn override. Putting the override in the chain makes
+    restored page and this hand-made override. Putting the override in the chain makes
     the restored page compare against the override instead of against the segments, which
     silently masks an inverted-segments fault whenever the override is the newest of the
     three. So the fork is graded here instead.
 
     Args:
         segments_file: The panel segments json.
-        bounds_file: The hand-drawn bounds override, or None if the page has none.
+        override_file: The bounds override or the outlines override, or None if the page
+            has none.
 
     Returns:
         True if the segments predate the override.
 
     """
-    if bounds_file is None or not bounds_file.is_file():
+    if override_file is None or not override_file.is_file():
         return False
 
     # A segments file that is not there at all is already the chain's missing-stage
@@ -1184,7 +1189,32 @@ def panel_segments_are_stale(segments_file: Path, bounds_file: Path | None) -> b
 
     # A staged one-pager's segments are a link, and it is the file they are in that has to
     # be newer than the override: the link keeps the time it was staged at.
-    return segments_file.stat().st_mtime < bounds_file.stat().st_mtime
+    return segments_file.stat().st_mtime < override_file.stat().st_mtime
+
+
+def get_newer_panel_overrides(comic: ComicBook, page_num: int, segments_file: Path) -> list[Path]:
+    """Return the overrides a page's panel segments were computed from and now predate.
+
+    Args:
+        comic: The comic the page is in.
+        page_num: The page's number in its volume.
+        segments_file: The page's panel segments json.
+
+    Returns:
+        The page's bounds override, its outlines override, or neither. A page has only
+        one of them, so never both.
+
+    """
+    overrides = (
+        comic.get_final_fixes_panel_bounds_file(page_num),
+        comic.get_final_fixes_panel_outlines_file(page_num),
+    )
+
+    return [
+        override_file
+        for override_file in overrides
+        if override_file is not None and panel_segments_are_stale(segments_file, override_file)
+    ]
 
 
 def _link_target(link: Path) -> Path | None:
@@ -1731,8 +1761,8 @@ class OutOfDateErrors:
     srce_and_dest_files_missing: list[tuple[Path, Path]] = field(default_factory=list)
     srce_and_dest_files_out_of_date: list[tuple[Path, Path]] = field(default_factory=list)
     pages_built_without_restored_file: list[tuple[Path, Path]] = field(default_factory=list)
-    # `(bounds override, segments json)` - the segments were computed before the
-    # hand-drawn override they should have been computed from.
+    # `(bounds or outlines override, segments json)` - the segments were computed before
+    # the hand-made override they should have been computed from.
     stale_panel_segments: list[tuple[Path, Path]] = field(default_factory=list)
     # `(segments json, fault messages, staged source)` - the segments file's content is
     # wrong: panels out of reading order, overlapping, outside the page, or bounds that do
@@ -2545,6 +2575,7 @@ class ComicsIntegrityChecker:
         return [
             *find_unread_overrides(volume, files, self._get_segmented_page_nums(volume)),
             *find_overrides_of_another_page(files, scans),
+            *find_bad_outlines(files),
         ]
 
     def _get_segmented_page_nums(self, volume: int) -> frozenset[str]:
@@ -3527,10 +3558,13 @@ class ComicsIntegrityChecker:
                 if home_chain is not None and Path(srce_page.page_filename).is_symlink():
                     check_home_chain(home_chain, errors, current_upscale_recipe_id)
 
-                bounds_file = comic.get_final_fixes_panel_bounds_file(srce_page.page_num)
                 segments_file = comic.get_srce_panel_segments_file(get_page_str(srce_page.page_num))
-                if panel_segments_are_stale(segments_file, bounds_file) and bounds_file:
-                    errors.stale_panel_segments.append((bounds_file, segments_file))
+                errors.stale_panel_segments.extend(
+                    (override_file, segments_file)
+                    for override_file in get_newer_panel_overrides(
+                        comic, srce_page.page_num, segments_file
+                    )
+                )
 
                 faults = check_panel_segments_file(
                     segments_file,
@@ -4018,16 +4052,16 @@ class ComicsIntegrityChecker:
                 f'{BLANK_ERR_MSG_PREFIX}"{get_relpath(srce_file)}".\n'
                 f"{BLANK_ERR_MSG_PREFIX}Restore that page, then rebuild.",
             )
-        for bounds_file, segments_file in errors.stale_panel_segments:
+        for override_file, segments_file in errors.stale_panel_segments:
             print(
                 get_file_out_of_date_with_other_file_msg(
                     segments_file,
-                    bounds_file,
+                    override_file,
                     ERROR_MSG_PREFIX,
                 ),
             )
             print(
-                f"{BLANK_ERR_MSG_PREFIX}The hand-drawn bounds override was edited after the"
+                f"{BLANK_ERR_MSG_PREFIX}The hand-made panel override was edited after the"
                 f" panel segments were computed from it.\n"
                 f"{BLANK_ERR_MSG_PREFIX}Re-run barks-batch-panel-bounds for that page.",
             )
@@ -4040,8 +4074,9 @@ class ComicsIntegrityChecker:
                 print(f"{BLANK_ERR_MSG_PREFIX}- {fault}")
             if staged_from is None:
                 print(
-                    f'{BLANK_ERR_MSG_PREFIX}Fix the page\'s "bounded" override (a "NNN.jpg", or a'
-                    f' "NNN-panel-order.json" for the order) and re-run barks-batch-panel-bounds.\n'
+                    f'{BLANK_ERR_MSG_PREFIX}Fix the page\'s "bounded" override (a "NNN.jpg" or a'
+                    f' "NNN-outlines.json", or a "NNN-panel-order.json" for the order) and re-run'
+                    f" barks-batch-panel-bounds.\n"
                     f"{BLANK_ERR_MSG_PREFIX}A one-pager's goes in its own volume, under its own"
                     f" page number.",
                 )

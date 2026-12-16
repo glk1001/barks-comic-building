@@ -469,8 +469,9 @@ def get_page_panel_bounds(
                 return PageBoundsOutcome.SKIPPED
             logger.info(f'Dest file exists - remaking: "{get_abbrev_path(dest_file)}".')
 
+        # Not "using Kumiko": a page with an outlines override is not given to it.
         logger.info(
-            f'Using Kumiko to get page panel bounds for "{get_abbrev_path(srce_file)}"'
+            f'Getting page panel bounds for "{get_abbrev_path(srce_file)}"'
             f' - saving to dest file "{get_abbrev_path(dest_file)}".'
         )
 

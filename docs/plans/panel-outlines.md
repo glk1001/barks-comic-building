@@ -13,9 +13,9 @@
 >   rebuild *The Forbidium Money Bin*, and sync the panel segments to the reader.)
 > - [ ] Stage 4 (optional): a second page (volume 9 page 076 was switched on 2026-12-16:
 >   `bounded/076-outlines.json` written from a painted copy and `076.json` regenerated. The
->   old `076.jpg` and the painted copy are set aside in the volume's fixes scraps, under
->   `images/bounded/`. Still to do: look at it in `barks-show-panel-bounds`, rebuild
->   *Vacation Time*, sync the panel segments to the reader, then delete the old `076.jpg`.)
+>   result was looked at and the old `076.jpg` deleted. The painted copy is kept in the
+>   volume's fixes scraps, under `images/bounded/`. Still to do: rebuild *Vacation Time* and
+>   sync the panel segments to the reader.)
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
 ## The problem

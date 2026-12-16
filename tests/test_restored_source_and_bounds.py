@@ -110,6 +110,18 @@ class TestPanelSegmentsAgainstABoundsOverride:
 
         assert not panel_segments_are_stale(segments, bounds)
 
+    def test_linked_segments_go_by_the_file_they_are_in(
+        self, segments: Path, bounds: Path, tmp_path: Path
+    ) -> None:
+        """A staged one-pager's link keeps the time it was staged, however new its target."""
+        touch_at(bounds, OLD)
+        home_segments = touch_at(tmp_path / "home" / "036.json", NEW)
+        segments.parent.mkdir(parents=True)
+        segments.symlink_to(home_segments)
+        os.utime(segments, (OLD - 1, OLD - 1), follow_symlinks=False)
+
+        assert not panel_segments_are_stale(segments, bounds)
+
     def test_a_page_with_no_override_is_never_stale_this_way(self, segments: Path) -> None:
         touch_at(segments, OLD)
 

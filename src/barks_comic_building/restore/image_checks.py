@@ -131,17 +131,23 @@ def _reduce_to_check_thumbnail(image: Image.Image) -> Image.Image:
     return image.convert("RGB").resize(CHECK_THUMBNAIL_SIZE, Image.Resampling.BOX)
 
 
-def get_check_thumbnail(image_file: Path) -> Image.Image:
+def get_check_thumbnail(image_file: Path, *, fast: bool = False) -> Image.Image:
     """Return a small RGB thumbnail of an image, for comparing it against another.
 
     Args:
         image_file: The image to reduce.
+        fast: Decode a jpg at a fraction of its size, about three times as fast. The
+            thumbnail differs a little from a full decode's, so compare it only with
+            others made the same way. Makes no difference to any other kind of file.
 
     Returns:
         The thumbnail, always RGB and `CHECK_THUMBNAIL_SIZE`.
 
     """
     with Image.open(image_file) as image:
+        if fast:
+            width, height = CHECK_THUMBNAIL_SIZE
+            image.draft("RGB", (width * 4, height * 4))
         return _reduce_to_check_thumbnail(image)
 
 

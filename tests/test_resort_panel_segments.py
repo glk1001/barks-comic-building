@@ -12,6 +12,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from comic_utils.panel_override_files import PanelOverrideFiles
 
 from barks_comic_building.restore.resort_panel_segments import (
     get_resorted_segment_info,
@@ -41,10 +42,10 @@ LEGACY: dict[str, Any] = {
 
 
 @pytest.fixture
-def override_dir(tmp_path: Path) -> Path:
+def override_files(tmp_path: Path) -> PanelOverrideFiles:
     d = tmp_path / "bounded"
     d.mkdir()
-    return d
+    return PanelOverrideFiles(d, "020")
 
 
 @pytest.fixture
@@ -57,15 +58,13 @@ def segments_file(tmp_path: Path) -> Path:
 
 class TestGetResortedSegmentInfo:
     def test_a_file_already_in_order_is_left_alone(
-        self, override_dir: Path, segments_file: Path
+        self, override_files: PanelOverrideFiles
     ) -> None:
         info = {**LEGACY, "panels": READING_ORDER}
-        assert get_resorted_segment_info(info, override_dir, segments_file) is None
+        assert get_resorted_segment_info(info, override_files) is None
 
-    def test_reorders_and_reports_the_old_numbers(
-        self, override_dir: Path, segments_file: Path
-    ) -> None:
-        result = get_resorted_segment_info(LEGACY, override_dir, segments_file)
+    def test_reorders_and_reports_the_old_numbers(self, override_files: PanelOverrideFiles) -> None:
+        result = get_resorted_segment_info(LEGACY, override_files)
         assert result is not None
         new_info, order = result
         assert new_info["panels"] == READING_ORDER
@@ -73,43 +72,49 @@ class TestGetResortedSegmentInfo:
         assert new_info["overall_bounds"] == [222, 194, 2073, 1514]
 
     def test_recomputes_overall_bounds_unless_overridden(
-        self, override_dir: Path, segments_file: Path
+        self, override_files: PanelOverrideFiles
     ) -> None:
         info = {**LEGACY, "overall_bounds": [0, 0, 10, 10]}
 
-        result = get_resorted_segment_info(info, override_dir, segments_file)
+        result = get_resorted_segment_info(info, override_files)
         assert result is not None
         assert result[0]["overall_bounds"] == [222, 194, 2073, 1514]
 
-        (override_dir / "020-overall-bounds-only.jpg").touch()
-        result = get_resorted_segment_info(info, override_dir, segments_file)
+        override_files.overall_bounds_file.touch()
+        result = get_resorted_segment_info(info, override_files)
         assert result is not None
         assert result[0]["overall_bounds"] == [0, 0, 10, 10]
 
-    def test_honours_a_panel_order_override(self, override_dir: Path, segments_file: Path) -> None:
-        (override_dir / "020-panel-order.json").write_text("[4, 3, 2, 1]")
+    def test_honours_a_panel_order_override(self, override_files: PanelOverrideFiles) -> None:
+        override_files.panel_order_file.write_text("[4, 3, 2, 1]")
 
-        result = get_resorted_segment_info(LEGACY, override_dir, segments_file)
+        result = get_resorted_segment_info(LEGACY, override_files)
         assert result is not None
         assert result[0]["panels"] == list(reversed(READING_ORDER))
 
 
 class TestResortSegmentsFile:
-    def test_dry_run_writes_nothing(self, override_dir: Path, segments_file: Path) -> None:
-        assert resort_segments_file(segments_file, override_dir, dry_run=True)
+    def test_dry_run_writes_nothing(
+        self, override_files: PanelOverrideFiles, segments_file: Path
+    ) -> None:
+        assert resort_segments_file(segments_file, override_files, dry_run=True)
         assert json.loads(segments_file.read_text()) == LEGACY
 
-    def test_writes_the_new_order(self, override_dir: Path, segments_file: Path) -> None:
-        assert resort_segments_file(segments_file, override_dir, dry_run=False)
+    def test_writes_the_new_order(
+        self, override_files: PanelOverrideFiles, segments_file: Path
+    ) -> None:
+        assert resort_segments_file(segments_file, override_files, dry_run=False)
         assert json.loads(segments_file.read_text())["panels"] == READING_ORDER
 
-    def test_a_missing_file_is_skipped(self, override_dir: Path, tmp_path: Path) -> None:
-        assert not resort_segments_file(tmp_path / "none.json", override_dir, dry_run=False)
+    def test_a_missing_file_is_skipped(
+        self, override_files: PanelOverrideFiles, tmp_path: Path
+    ) -> None:
+        assert not resort_segments_file(tmp_path / "none.json", override_files, dry_run=False)
 
     def test_a_linked_file_is_skipped(
-        self, override_dir: Path, segments_file: Path, tmp_path: Path
+        self, override_files: PanelOverrideFiles, segments_file: Path, tmp_path: Path
     ) -> None:
         link = tmp_path / "link.json"
         link.symlink_to(segments_file)
-        assert not resort_segments_file(link, override_dir, dry_run=False)
+        assert not resort_segments_file(link, override_files, dry_run=False)
         assert json.loads(segments_file.read_text()) == LEGACY

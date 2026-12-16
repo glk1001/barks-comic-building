@@ -20,6 +20,7 @@ import pytest
 import typer
 from barks_fantagraphics import comic_book_info as cbi
 from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE, Titles
+from comic_utils.panel_override_files import PanelOverrideFiles
 from loguru import logger
 
 from barks_comic_building.restore.batch_panel_bounds import (
@@ -66,7 +67,7 @@ class FakeBoundingBoxProcessor:
         self._segment_info = segment_info
 
     def get_panels_segment_info_from_kumiko(
-        self, srce_file: Path, _override_dir: Path
+        self, srce_file: Path, _override_files: PanelOverrideFiles
     ) -> dict[str, Any]:
         self.kumiko_calls.append(srce_file)
 
@@ -87,7 +88,7 @@ class Page:
     """One page's source scan and its panel bounds file."""
 
     def __init__(self, tmp_path: Path) -> None:
-        self.override_dir = tmp_path / "fixes" / "bounded"
+        self.override_files = PanelOverrideFiles(tmp_path / "fixes" / "bounded", "042")
         self.srce_file = tmp_path / "restored" / "042.png"
         self.dest_file = tmp_path / "segments" / "042.json"
         self.srce_file.parent.mkdir(parents=True, exist_ok=True)
@@ -122,7 +123,7 @@ def run(page: Page, processor: FakeBoundingBoxProcessor, *, force: bool) -> Page
     """Run the per-page bounds step for one page."""
     return get_page_panel_bounds(
         as_processor(processor),
-        page.override_dir,
+        page.override_files,
         page.srce_file,
         page.dest_file,
         force=force,
@@ -187,11 +188,8 @@ class TestAPageStagedFromAnotherVolume:
     """A one-pager staged into a synthetic collection, whose dest file is a symlink.
 
     The page's real files live in its home volume; the collection only borrows them. So
-    the bounds are that volume's to make, and computing them here writes through the link.
-    Worse than a duplicated effort: the override directory used would be the collection's,
-    keyed by the collection page number (508) rather than the home volume's (176), so a
-    hand-drawn override that exists is not found and the page is silently rewritten
-    without it. That is not hypothetical - it happened to five pages.
+    the bounds are that volume's to make, and computing them here writes through the link
+    into another volume's file. That is not hypothetical - it happened to five pages.
     """
 
     def test_it_is_skipped_even_under_force(self, page: Page) -> None:
@@ -239,10 +237,9 @@ class TestAPageStagedFromAnotherVolumeWithNoBoundsMadeYet:
     missing bounds are what sent them to this command.
 
     The write would land in the collection's own tree rather than through a link, which
-    makes it quieter than the case above rather than safer: same dropped override, and it
-    survives until the next staging run replaces it, so every collection build in between
-    bakes in bounds made without the override. The source scan is the signal that is
-    already a link this early.
+    makes it quieter than the case above rather than safer: the stager never links over a
+    real file, so the collection would keep it whatever the home volume did later. The
+    source scan is the signal that is already a link this early.
     """
 
     def test_it_is_skipped(self, page: Page) -> None:
@@ -328,8 +325,8 @@ class TestInvalidBoundsAreStillWritten:
     def test_a_panel_order_override_makes_that_order_valid(
         self, page: Page, error_log: list[str]
     ) -> None:
-        page.override_dir.mkdir(parents=True)
-        (page.override_dir / "042-panel-order.json").write_text("[1, 3, 2]")
+        page.override_files.bounded_dir.mkdir(parents=True)
+        page.override_files.panel_order_file.write_text("[1, 3, 2]")
 
         run(page, FakeBoundingBoxProcessor(UNSORTED_SEGMENT_INFO), force=False)
 
@@ -343,8 +340,8 @@ class TestInvalidBoundsAreStillWritten:
         assert any("Overall bounds" in msg for msg in error_log)
 
         error_log.clear()
-        page.override_dir.mkdir(parents=True)
-        (page.override_dir / "042-overall-bounds-only.jpg").touch()
+        page.override_files.bounded_dir.mkdir(parents=True)
+        page.override_files.overall_bounds_file.touch()
         run(page, FakeBoundingBoxProcessor(info), force=True)
         assert error_log == []
 
@@ -400,11 +397,27 @@ class TestTheRunSummary:
         messages: list[str] = []
         handler_id = logger.add(lambda msg: messages.append(str(msg)), level="SUCCESS")
         try:
-            _log_run_summary(0, [], num_skipped=240)
+            _log_run_summary(3, [], num_skipped=240)
         finally:
             logger.remove(handler_id)
-        assert "All 0 pages" in messages[0]
+        assert "All 3 pages" in messages[0]
         assert "240 skipped" in messages[0]
+
+    @pytest.mark.parametrize("num_skipped", [0, 240])
+    def test_a_run_that_bounded_nothing_is_not_a_success(self, num_skipped: int) -> None:
+        records: list[tuple[str, str]] = []
+        handler_id = logger.add(
+            lambda msg: records.append((msg.record["level"].name, msg.record["message"])),
+            level="INFO",
+        )
+        try:
+            _log_run_summary(0, [], num_skipped=num_skipped)
+        finally:
+            logger.remove(handler_id)
+        [(level, message)] = records
+        assert level == "WARNING"
+        assert message.startswith("No pages were bounded")
+        assert ("240 skipped" in message) == bool(num_skipped)
 
     def test_lists_every_error_page(self, tmp_path: Path, error_log: list[str]) -> None:
         _log_run_summary(
@@ -502,6 +515,7 @@ ONE_PAGER = Titles.BIG_BOBBER_THE
 ONE_PAGER_STR = ENUM_TO_STR_TITLE[ONE_PAGER]
 ONE_PAGER_VOLUME = 20
 ONE_PAGER_PAGE = "036"
+ONE_PAGER_SLOT = "500"  # Its page in the collection, as the only one-pager located.
 
 
 @pytest.fixture
@@ -525,11 +539,9 @@ class FakeVolumeDirs:
         # Deliberately not under the images subdirectory, as in the real database.
         return self._root / "panel-segments" / f"volume-{volume_num:02d}"
 
-    def restore(self) -> Path:
+    def restore(self, volume: int = ONE_PAGER_VOLUME, page_str: str = ONE_PAGER_PAGE) -> Path:
         """Put the restored png there, as a volume that has been restored would have."""
-        page = self.get_fantagraphics_restored_volume_image_dir(ONE_PAGER_VOLUME) / (
-            ONE_PAGER_PAGE + ".png"
-        )
+        page = self.get_fantagraphics_restored_volume_image_dir(volume) / (page_str + ".png")
         page.parent.mkdir(parents=True, exist_ok=True)
         page.touch()
 
@@ -591,9 +603,9 @@ class TestWhichOnePagersAVolumeRunPicksUp:
 class TestTheOnePagersJob:
     def test_it_bounds_the_page_in_its_own_volume(self, volume_dirs: FakeVolumeDirs) -> None:
         # Its own volume, not the collection: `get_page_panel_bounds` refuses a linked
-        # page so that bounds are made against the volume's own `bounded/` override, and
-        # this is the run that refusal points at.
+        # page, and this is the run that refusal points at.
         srce_file = volume_dirs.restore()
+        volume_dirs.restore(cbi.ONE_PAGER_COLLECTION_VOLUME, ONE_PAGER_SLOT)
 
         job = one_pager_job(cast("ComicsDatabase", volume_dirs), ONE_PAGER)
 
@@ -608,10 +620,30 @@ class TestTheOnePagersJob:
             )
         ]
 
-    def test_a_page_with_no_restored_file_yields_no_job(self, volume_dirs: FakeVolumeDirs) -> None:
-        # The one-pagers whose volume never restored them live only in the collection,
-        # and there is nothing here to bound.
-        assert one_pager_job(cast("ComicsDatabase", volume_dirs), ONE_PAGER) is None
+    def test_a_page_restored_only_in_the_collection_is_bounded_there(
+        self, volume_dirs: FakeVolumeDirs
+    ) -> None:
+        """Asked for as volume 20 page 36, which used to find nothing and report success."""
+        srce_file = volume_dirs.restore(cbi.ONE_PAGER_COLLECTION_VOLUME, ONE_PAGER_SLOT)
+
+        job = one_pager_job(cast("ComicsDatabase", volume_dirs), ONE_PAGER)
+
+        assert job is not None
+        assert job.title == ONE_PAGER_STR
+        assert job.volume == cbi.ONE_PAGER_COLLECTION_VOLUME
+        segments_dir = volume_dirs.get_fantagraphics_panel_segments_volume_dir(job.volume)
+        assert job.page_pairs == [(srce_file, segments_dir / f"{ONE_PAGER_SLOT}.json")]
+
+    def test_a_page_restored_nowhere_is_left_to_fail_in_its_own_volume(
+        self, volume_dirs: FakeVolumeDirs
+    ) -> None:
+        # It was asked for, so it has to count as an error rather than vanish.
+        job = one_pager_job(cast("ComicsDatabase", volume_dirs), ONE_PAGER)
+
+        assert job is not None
+        assert job.volume == ONE_PAGER_VOLUME
+        [(srce_file, _dest_file)] = job.page_pairs
+        assert not srce_file.exists()
 
     def test_a_placeholder_location_yields_no_job(
         self, monkeypatch: pytest.MonkeyPatch, volume_dirs: FakeVolumeDirs

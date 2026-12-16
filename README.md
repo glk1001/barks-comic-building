@@ -147,7 +147,20 @@ An **added** page has to be numbered outside the volume's real page range: eithe
 extra-pages band (`num_fanta_pages + 1` up to `300`) or in a staged collection's range, and it
 must be referenced by one of the volume's `.ini` files. An edited page must be a story page type.
 The `bounded/` subdirectory inside the fixes images dir is not a page at all — it holds
-hand-drawn panel-bounds overrides that `barks-batch-panel-bounds` reads.
+hand-made panel overrides that `barks-batch-panel-bounds` reads, each under its page number:
+
+| File | What it does |
+|---|---|
+| `NNN.jpg` | the panels are found in this image instead of the page |
+| `NNN-overall-bounds-only.jpg` | only the overall bounds come from this image; needs an `NNN.jpg` too |
+| `NNN-panel-order.json` | renumbers the panels, e.g. `[1, 3, 2]` |
+
+**A one-pager's overrides go in its own volume, under its own page number** — never under its
+"All One-Pagers" page number, even when the collection is the only place it was restored. Volume
+27 page 36 is always `036.jpg` in volume 27 and `just panels 27 -p 36 --force`.
+
+`barks-check-build` reports an override that nothing reads, and one that looks like another page
+of its volume instead of its own.
 
 ### Upscayled fixes and additions
 
@@ -211,11 +224,16 @@ a home volume with no bounds yet leaves no segments link to catch. So restore, u
 panel-bound a one-pager by running its **home** volume — the collection picks the result up
 through the link.
 
+The exception is a one-pager that no story of its home volume owns. Its volume never restored it,
+so its outputs are real files in the collection, and its panels are found there. Panel bounds works
+out which of the two applies: ask for a one-pager by its own volume and page, or by its title.
+
 Panel bounds is the one where getting this wrong was quiet, which is why it is enforced rather
-than left to habit. The override directory is always the *processed comic's* `bounded/`, keyed by
-that comic's page number: run page 176 of volume 6 through the collection and it looks for a
-`508.jpg` override that does not exist, misses the real `176.jpg` one, and — before the guard —
-wrote the result computed without it back through the link into volume 6's own file.
+than left to habit. Overrides used to be looked for under the *processed comic's* page number: run
+page 176 of volume 6 through the collection and it looked for a `508.jpg` that did not exist,
+missed the real `176.jpg`, and — before the guard — wrote the result computed without it back
+through the link into volume 6's own file. Filing one under the collection's number instead was no
+better, as those numbers shift whenever a one-pager is located.
 
 `barks-check-build` does catch the aftermath, though not the cause. Rewriting a segments file
 bumps its mtime above every page built from it, so each comic containing that page reports as out

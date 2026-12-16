@@ -10,20 +10,18 @@ import typer
 from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE, STR_TITLE_TO_ENUM, Titles
 from barks_fantagraphics.comic_book import ModifiedType, get_page_str
 from barks_fantagraphics.comic_book_info import (
+    ONE_PAGER_COLLECTION_VOLUME,
     get_located_one_pagers,
+    get_one_pager_collection_slot,
     get_one_pager_fanta_vol_and_page,
 )
-from barks_fantagraphics.comics_consts import BOUNDED_SUBDIR, RESTORABLE_PAGE_TYPES
+from barks_fantagraphics.comics_consts import RESTORABLE_PAGE_TYPES
 from barks_fantagraphics.comics_database import ComicsDatabase
 from barks_fantagraphics.comics_utils import get_abbrev_path
-from comic_utils.comic_consts import (
-    JPG_FILE_EXT,
-    JSON_FILE_EXT,
-    OVERALL_BOUNDS_ONLY_SUFFIX,
-    PNG_FILE_EXT,
-)
+from comic_utils.comic_consts import JSON_FILE_EXT, PNG_FILE_EXT
 from comic_utils.common_typer_options import LogLevelArg, TitleArg, VolumesArg
 from comic_utils.panel_bounding_box_processor import BoundingBoxProcessor
+from comic_utils.panel_override_files import PanelOverrideFiles
 from comic_utils.panel_segmentation import (
     get_panel_segments_finding_msg,
     validate_panel_segments,
@@ -183,46 +181,54 @@ def one_pagers_on_pages(volumes: list[int], fanta_pages: set[str] | None) -> lis
 
 
 def one_pager_job(comics_database: ComicsDatabase, title: Titles) -> _TitlePages | None:
-    """Return the bounding job for a one-pager's single page, in the volume it lives in.
+    """Return the bounding job for a one-pager's single page, where its restored page is.
 
-    Its own volume, not the collection: the collection's copies are symlinks back to here
-    (or, where the volume never restored the page, files the collection owns outright),
-    and `get_page_panel_bounds` refuses a linked page precisely so that bounds are made
-    against the volume's own `bounded/` override. This is the run that refusal points at,
-    and until now there was no way to reach it.
+    For most that is the volume it lives in. The collection's copies are symlinks back
+    to there, and `get_page_panel_bounds` refuses a linked page, so this is the run that
+    refusal points at. A one-pager that no story of its volume owns was only ever
+    restored in the collection, and is bounded there, under its collection page number.
+
+    Which of the two it is makes no difference to whoever asks: the one-pager is named by
+    its own volume and page, and its overrides are found under them, either way.
 
     Args:
         comics_database: The database supplying the volume directory paths.
         title: The located one-pager to bound.
 
     Returns:
-        The job, or None when the page has no restored file to bound - the state of the
-        one-pagers whose volume never restored them, which live only in the collection.
+        The job, or None for a one-pager with no authored location. One with no restored
+        page in either place gets the job in its own volume, where the missing page is
+        reported as the failure it is.
 
     """
     volume, page = get_one_pager_fanta_vol_and_page(title)
-    if volume is None or page is None:
+    slot = get_one_pager_collection_slot(title)
+    if volume is None or page is None or slot is None:
         return None
-
-    page_str = get_page_str(page)
-    srce_file = comics_database.get_fantagraphics_restored_volume_image_dir(volume) / (
-        page_str + PNG_FILE_EXT
-    )
-    dest_file = comics_database.get_fantagraphics_panel_segments_volume_dir(volume) / (
-        page_str + JSON_FILE_EXT
-    )
 
     # The same rule `ComicBook.get_final_srce_story_file` applies to every other page of
     # an ordinary volume: the restored png, or nothing worth bounding.
-    if not srce_file.is_file():
-        logger.warning(
-            f'"{ENUM_TO_STR_TITLE[title]}" is volume {volume} page {page_str}, but it has'
-            f' no restored file "{get_abbrev_path(srce_file)}" to bound. Restore it first,'
-            f" or bound it in the collection if that is where it was restored."
-        )
-        return None
+    def restored_file(volume_num: int, page_num: int) -> Path:
+        image_dir = comics_database.get_fantagraphics_restored_volume_image_dir(volume_num)
+        return image_dir / (get_page_str(page_num) + PNG_FILE_EXT)
 
-    return _TitlePages(ENUM_TO_STR_TITLE[title], volume, [(srce_file, dest_file)])
+    in_collection = (
+        not restored_file(volume, page).is_file()
+        and restored_file(ONE_PAGER_COLLECTION_VOLUME, slot).is_file()
+    )
+    if in_collection:
+        logger.info(
+            f'"{ENUM_TO_STR_TITLE[title]}", volume {volume} page {get_page_str(page)}, was'
+            f" restored in the collection: bounding it there, as volume"
+            f" {ONE_PAGER_COLLECTION_VOLUME} page {get_page_str(slot)}."
+        )
+        volume, page = ONE_PAGER_COLLECTION_VOLUME, slot
+
+    dest_file = comics_database.get_fantagraphics_panel_segments_volume_dir(volume) / (
+        get_page_str(page) + JSON_FILE_EXT
+    )
+
+    return _TitlePages(ENUM_TO_STR_TITLE[title], volume, [(restored_file(volume, page), dest_file)])
 
 
 def _get_titles_to_process(
@@ -247,9 +253,8 @@ def _get_titles_to_process(
     for title in title_list:
         one_pager = one_pager_for_title(title)
         if one_pager is not None:
-            # A one-pager with no restored file is dropped like any title with no wanted
-            # page, but its page still counts as found: "not in the selected titles" would
-            # send someone hunting for a typo in a page number that is exactly right.
+            # Matched by its own page number, not by the segments file's: one bounded in
+            # the collection has its segments under the collection's page number.
             _volume, page = get_one_pager_fanta_vol_and_page(one_pager)
             if page is not None:
                 matched_pages.add(get_page_str(page))
@@ -332,14 +337,15 @@ def panel_bounds(
         if not fixes_image_dir.is_dir():
             msg = f'Could not find panel bounds directory "{fixes_image_dir}".'
             raise FileNotFoundError(msg)
-        srce_panels_bounds_override_dir = fixes_image_dir / BOUNDED_SUBDIR
 
         with concurrent.futures.ProcessPoolExecutor() as executor:
             futures = {
                 executor.submit(
                     get_page_panel_bounds,
                     bounding_box_processor,
-                    srce_panels_bounds_override_dir,
+                    comics_database.get_panel_override_files(
+                        title_pages.volume, int(dest_file.stem)
+                    ),
                     srce_file,
                     dest_file,
                     force=force,
@@ -376,7 +382,7 @@ def _log_run_summary(
 
     Pages that were skipped are counted apart from the ones that were bounded. Counted
     together, a re-run that found every page already done reported having bounded them
-    all without errors, having bounded none.
+    all without errors, having bounded none. A run that bounded nothing is a warning.
 
     Args:
         num_pages: How many pages the run actually worked on.
@@ -385,6 +391,11 @@ def _log_run_summary(
 
     """
     skipped = f" ({num_skipped} skipped as already bounded or linked)" if num_skipped else ""
+
+    if not error_pages and not num_pages:
+        # Not a success: nothing was done, and someone who asked for a page wants to know.
+        logger.warning(f"No pages were bounded{skipped}.")
+        return
 
     if not error_pages:
         logger.success(f"All {num_pages} pages bounded without errors{skipped}.")
@@ -397,7 +408,7 @@ def _log_run_summary(
 
 def get_page_panel_bounds(
     bounding_box_processor: BoundingBoxProcessor,
-    srce_panels_bounds_override_dir: Path,
+    override_files: PanelOverrideFiles,
     srce_file: Path,
     dest_file: Path,
     *,
@@ -407,7 +418,7 @@ def get_page_panel_bounds(
 
     Args:
         bounding_box_processor: The Kumiko wrapper.
-        srce_panels_bounds_override_dir: Where hand-drawn panel bounds fixes live.
+        override_files: Where the page's hand-made panel overrides are, if it has any.
         srce_file: The page to find panels in.
         dest_file: Where to write the panel segments.
         force: Remake the panel bounds file if it already exists.
@@ -420,21 +431,18 @@ def get_page_panel_bounds(
     try:
         # Before anything else, and deliberately ahead of the force check: a symlink on
         # either side means this page belongs to another volume, staged into a synthetic
-        # collection. Writing it here would compute the bounds against *this* comic's
-        # `bounded/` directory, keyed by the collection page number, so the page's real
-        # hand-drawn override is not found and is silently dropped. `barks-batch-restore`
-        # and `barks-batch-upscayl` refuse the same way (`PageState.LINKED`); this one
-        # used to write through.
+        # collection, and its bounds are that volume's to make. `barks-batch-restore` and
+        # `barks-batch-upscayl` refuse the same way (`PageState.LINKED`); this one used to
+        # write through the link into the other volume's file.
         #
         # Both sides are checked because they are linked at different times. Staging only
         # links an artifact that already exists, so a home volume that has not been
         # panel-bounded yet leaves no segments link to catch - and that is precisely the
-        # window in which someone reaches for this command. The write then lands in the
-        # collection's own tree rather than through the link, which is quieter still: it
-        # survives until the next staging run replaces it, and every collection build in
-        # between bakes in bounds made without the override. The source scan is linked
-        # from the start (the restored png, or the fixes jpg it falls back to), so it is
-        # the signal that survives that window.
+        # window in which someone reaches for this command. The write would then leave a
+        # real file in the collection's own tree, which the stager never links over, so
+        # the collection would go on using it whatever the home volume did later. The
+        # source scan is linked from the start (the restored png, or the fixes jpg it
+        # falls back to), so it is the signal that survives that window.
         if srce_file.is_symlink() or dest_file.is_symlink():
             linked_file = srce_file if srce_file.is_symlink() else dest_file
             logger.info(
@@ -460,10 +468,10 @@ def get_page_panel_bounds(
 
         segment_info = bounding_box_processor.get_panels_segment_info_from_kumiko(
             srce_file,
-            srce_panels_bounds_override_dir,
+            override_files,
         )
 
-        has_faults = _log_segment_faults(segment_info, srce_panels_bounds_override_dir, srce_file)
+        has_faults = _log_segment_faults(segment_info, override_files, srce_file)
 
         bounding_box_processor.save_panels_segment_info(dest_file, segment_info)
 
@@ -476,7 +484,7 @@ def get_page_panel_bounds(
 
 def _log_segment_faults(
     segment_info: dict[str, Any],
-    srce_panels_bounds_override_dir: Path,
+    override_files: PanelOverrideFiles,
     srce_file: Path,
 ) -> bool:
     """Log every validation fault in the fresh segments; return whether there were any.
@@ -485,15 +493,10 @@ def _log_segment_faults(
     batch moving and leaves the faulty file where `barks-check-build` will report it with
     the same messages.
     """
-    overall_bounds_override = srce_panels_bounds_override_dir / (
-        srce_file.stem + OVERALL_BOUNDS_ONLY_SUFFIX + JPG_FILE_EXT
-    )
     findings = validate_panel_segments(
         segment_info,
-        has_overall_bounds_override=overall_bounds_override.is_file(),
-        panel_order_override=BoundingBoxProcessor.get_panel_order_override(
-            srce_panels_bounds_override_dir, srce_file
-        ),
+        has_overall_bounds_override=override_files.overall_bounds_file.is_file(),
+        panel_order_override=BoundingBoxProcessor.get_panel_order_override(override_files),
     )
     if not findings:
         return False
@@ -505,7 +508,7 @@ def _log_segment_faults(
         )
     logger.error(
         f'Saving the panel segments for "{get_abbrev_path(srce_file)}" anyway'
-        f' - fix the panels with a "bounded" override and re-run.'
+        f' - fix the panels with an override, "{override_files.bounds_file}", and re-run.'
     )
     return True
 

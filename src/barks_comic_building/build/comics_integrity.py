@@ -36,6 +36,8 @@ from barks_fantagraphics.comic_book_info import (
     NON_COMIC_TITLES,
     SYNTHETIC_TITLES,
     get_collection_page_nums,
+    get_located_one_pagers,
+    get_one_pager_fanta_vol_and_page,
 )
 from barks_fantagraphics.comics_consts import (
     BARKS_ROOT_DIR,
@@ -94,6 +96,11 @@ from barks_comic_building.build.collection_staging import (
     derived_image_slots,
     is_staged_copy,
     original_scan_slot,
+)
+from barks_comic_building.build.panel_override_checks import (
+    OverrideFinding,
+    find_overrides_of_another_page,
+    find_unread_overrides,
 )
 from barks_comic_building.build.stage_covers import (
     get_staged_links_by_title as get_cover_staged_links,
@@ -1175,7 +1182,9 @@ def panel_segments_are_stale(segments_file: Path, bounds_file: Path | None) -> b
     if not segments_file.is_file():
         return False
 
-    return get_timestamp(segments_file) < get_timestamp(bounds_file)
+    # A staged one-pager's segments are a link, and it is the file they are in that has to
+    # be newer than the override: the link keeps the time it was staged at.
+    return segments_file.stat().st_mtime < bounds_file.stat().st_mtime
 
 
 def _link_target(link: Path) -> Path | None:
@@ -1221,7 +1230,8 @@ def staged_page_source(segments_file: Path, restored_file: Path) -> Path | None:
     into the collection as a real file while the scan above them stayed a link - `The Big
     Bobber` is in exactly that state. Those segments were computed against the
     collection's own `bounded/` directory, keyed by the collection page number, so the
-    home volume's override was never seen.
+    home volume's override was never seen. (Overrides are found by the one-pager's own
+    volume and page now, but where the segments are made still has to be said.)
 
     Args:
         segments_file: The page's panel segments json, as the collection names it.
@@ -1954,9 +1964,13 @@ class ComicsIntegrityChecker:
 
         unexpected_files = self.check_no_unexpected_files() != 0
 
+        # Not a precondition: a misfiled override spoils the one page, and stopping the
+        # whole check for it would hide everything else there is to say.
+        bad_overrides = self.check_panel_overrides(titles) != 0
+
         ret_code = self.check_titles_by_volume(titles_to_check)
 
-        if self._failed_load_titles:
+        if self._failed_load_titles or bad_overrides:
             ret_code = 1
 
         if ret_code == 0:
@@ -2482,6 +2496,80 @@ class ComicsIntegrityChecker:
             used.update(page.page_filenames for page in comic.page_images_in_order)
 
         return frozenset(used)
+
+    def check_panel_overrides(self, titles: list[str]) -> int:
+        """Check every hand-made panel override is read, and is of the page it is filed under.
+
+        Args:
+            titles: The titles this run checks; empty for every title. Only their volumes'
+                overrides are checked.
+
+        Returns:
+            0 if nothing was found, 1 otherwise.
+
+        """
+        logger.success("Checking the panel overrides.")
+
+        volumes = (
+            sorted({self.comics_database.get_fanta_volume_int(title) for title in titles})
+            if titles
+            else range(FIRST_VOLUME_NUMBER, LAST_VOLUME_NUMBER + 1)
+        )
+
+        findings = [f for volume in volumes for f in self._find_bad_panel_overrides(volume)]
+        for finding in findings:
+            print(
+                f'{ERROR_MSG_PREFIX}The panel override "{get_relpath(finding.file)}"\n'
+                f"{BLANK_ERR_MSG_PREFIX}{finding.fault}.\n"
+                f"{BLANK_ERR_MSG_PREFIX}{finding.advice}",
+            )
+
+        return 1 if findings else 0
+
+    def _find_bad_panel_overrides(self, volume: int) -> list[OverrideFinding]:
+        database = self.comics_database
+        fixes_dir = database.get_fantagraphics_fixes_volume_image_dir(volume)
+        bounded_dir = fixes_dir / BOUNDED_SUBDIR
+        if not bounded_dir.is_dir():
+            return []
+        files = sorted(bounded_dir.iterdir())
+
+        # A fix replaces the original scan it shares a page number with.
+        scans = {
+            file.stem: file
+            for image_dir in (database.get_fantagraphics_volume_image_dir(volume), fixes_dir)
+            for file in sorted(image_dir.iterdir())
+            if file.suffix in (JPG_FILE_EXT, PNG_FILE_EXT)
+        }
+
+        return [
+            *find_unread_overrides(volume, files, self._get_segmented_page_nums(volume)),
+            *find_overrides_of_another_page(files, scans),
+        ]
+
+    def _get_segmented_page_nums(self, volume: int) -> frozenset[str]:
+        """Return the pages of a volume that have panel segments made for them.
+
+        A one-pager has no ini file, so the titles' pages do not include it.
+        """
+        page_nums = {
+            get_page_str(page)
+            for home_volume, page in map(get_one_pager_fanta_vol_and_page, get_located_one_pagers())
+            if home_volume == volume and page is not None
+        }
+
+        for title, _info in self.comics_database.get_configured_titles_in_fantagraphics_volumes(
+            [volume]
+        ):
+            comic = self._load_comic(title)
+            if comic is not None:
+                page_nums.update(
+                    page.page_filenames
+                    for page in comic.page_images_in_order
+                    if page.page_type in RESTORABLE_PAGE_TYPES
+                )
+
+        return frozenset(page_nums)
 
     @staticmethod
     def _get_num_files_in_dir(dir_path: Path) -> int:
@@ -3953,13 +4041,13 @@ class ComicsIntegrityChecker:
             if staged_from is None:
                 print(
                     f'{BLANK_ERR_MSG_PREFIX}Fix the page\'s "bounded" override (a "NNN.jpg", or a'
-                    f' "NNN-panel-order.json" for the order) and re-run barks-batch-panel-bounds.',
+                    f' "NNN-panel-order.json" for the order) and re-run barks-batch-panel-bounds.\n'
+                    f"{BLANK_ERR_MSG_PREFIX}A one-pager's goes in its own volume, under its own"
+                    f" page number.",
                 )
             else:
-                # Instead of the advice above, not beside it: this collection's `bounded/`
-                # directory is keyed by the collection page number, so an override put
-                # there is not the one the page is bounded against, and
-                # `barks-batch-panel-bounds` skips a linked page in any case.
+                # Instead of the advice above, not beside it: an override is read from
+                # the page's own volume, and `barks-batch-panel-bounds` skips a linked page.
                 print(
                     f"{BLANK_ERR_MSG_PREFIX}This page is staged from another volume:\n"
                     f'{BLANK_ERR_MSG_PREFIX}"{get_relpath(staged_from)}".\n'

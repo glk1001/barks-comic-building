@@ -16,9 +16,9 @@ import typer
 from barks_fantagraphics.comics_consts import RESTORABLE_PAGE_TYPES
 from barks_fantagraphics.comics_database import ComicsDatabase
 from barks_fantagraphics.comics_utils import get_abbrev_path
-from comic_utils.comic_consts import JPG_FILE_EXT, OVERALL_BOUNDS_ONLY_SUFFIX
 from comic_utils.common_typer_options import LogLevelArg, TitleArg, VolumesArg
 from comic_utils.panel_bounding_box_processor import BoundingBoxProcessor
+from comic_utils.panel_override_files import PanelOverrideFiles
 from comic_utils.panel_segmentation import (
     apply_panel_order_override,
     get_min_max_panel_values,
@@ -32,14 +32,13 @@ APP_LOGGING_NAME = "rsrt"
 
 
 def get_resorted_segment_info(
-    segment_info: dict[str, Any], override_dir: Path, segments_file: Path
+    segment_info: dict[str, Any], override_files: PanelOverrideFiles
 ) -> tuple[dict[str, Any], list[int]] | None:
     """Return the segments in reading order and the new order, or None if already in order.
 
     Args:
         segment_info: The parsed segments json.
-        override_dir: The page's "bounded" fixes dir, holding any order or bounds override.
-        segments_file: The segments json - its stem names the overrides.
+        override_files: Where the page's order or bounds overrides are, if it has any.
 
     Returns:
         ``(new segment info, order)`` where ``order[i]`` is the old 1-based number of the
@@ -48,7 +47,7 @@ def get_resorted_segment_info(
     """
     panels = [list(p) for p in segment_info["panels"]]
     sorted_panels = sort_panels_in_reading_order(panels)
-    order_override = BoundingBoxProcessor.get_panel_order_override(override_dir, segments_file)
+    order_override = BoundingBoxProcessor.get_panel_order_override(override_files)
     if order_override is not None:
         sorted_panels = apply_panel_order_override(sorted_panels, order_override)
 
@@ -57,21 +56,20 @@ def get_resorted_segment_info(
 
     new_info = {**segment_info, "panels": sorted_panels}
 
-    overall_bounds_override = override_dir / (
-        segments_file.stem + OVERALL_BOUNDS_ONLY_SUFFIX + JPG_FILE_EXT
-    )
-    if not overall_bounds_override.is_file():
+    if not override_files.overall_bounds_file.is_file():
         new_info["overall_bounds"] = list(get_min_max_panel_values(new_info))
 
     return new_info, [panels.index(p) + 1 for p in sorted_panels]
 
 
-def resort_segments_file(segments_file: Path, override_dir: Path, *, dry_run: bool) -> bool:
+def resort_segments_file(
+    segments_file: Path, override_files: PanelOverrideFiles, *, dry_run: bool
+) -> bool:
     """Re-sort one segments file in place. Returns whether its order changed (or would).
 
     Args:
         segments_file: The segments json.
-        override_dir: The page's "bounded" fixes dir.
+        override_files: Where the page's overrides are, if it has any.
         dry_run: Report only; leave the file alone.
 
     Returns:
@@ -88,7 +86,7 @@ def resort_segments_file(segments_file: Path, override_dir: Path, *, dry_run: bo
     with segments_file.open() as f:
         segment_info = json.load(f)
 
-    resorted = get_resorted_segment_info(segment_info, override_dir, segments_file)
+    resorted = get_resorted_segment_info(segment_info, override_files)
     if resorted is None:
         return False
 
@@ -120,10 +118,10 @@ def resort_panel_segments(
     for title in title_list:
         logger.info(f'Checking panel order for all pages in "{title}"...')
         comic = comics_database.get_comic_book(title)
-        override_dir = comic.get_srce_original_fixes_bounded_dir()
 
         for segments_file in comic.get_srce_panel_segments_files(RESTORABLE_PAGE_TYPES):
-            if resort_segments_file(segments_file, override_dir, dry_run=dry_run):
+            override_files = comic.get_panel_override_files(int(segments_file.stem))
+            if resort_segments_file(segments_file, override_files, dry_run=dry_run):
                 num_changed += 1
 
     verb = "would change" if dry_run else "changed"

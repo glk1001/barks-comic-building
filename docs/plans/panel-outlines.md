@@ -1,21 +1,21 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built, and stage 3 but for its last step.** Tick a stage
+> Status: **proposed 2026-12-16, revised the same day after review; stages 1 to 4 done, stage 5 deferred.** Tick a stage
 > off here, with its commit, as it lands.
 >
 > - [x] Stage 1: trace outlines into an override file, and read it when bounding (reader
 >   `e5e909eb`; here, the commit that ticked this)
 > - [x] Stage 2: validate them, and notice when they are stale (reader `88b096db`; here, the
 >   commit that ticked this)
-> - [ ] Stage 3: show them, then switch on volume 22 page 062 (the showing is built: reader
->   `cc48af73`; here, `0fa723a`. Page 062 was switched on 2026-12-16: `bounded/062-outlines.json`
->   written and `062.json` regenerated. Still to do: look at it in `barks-show-panel-bounds`,
->   rebuild *The Forbidium Money Bin*, and sync the panel segments to the reader.)
-> - [ ] Stage 4 (optional): a second page (volume 9 page 076 was switched on 2026-12-16:
+> - [x] Stage 3: show them, then switch on volume 22 page 062 (the showing: reader `cc48af73`;
+>   here, `0fa723a`. Page 062 was switched on 2026-12-16: `bounded/062-outlines.json` written,
+>   `062.json` regenerated, *The Forbidium Money Bin* rebuilt and the panel segments synced to
+>   the reader.)
+> - [x] Stage 4 (optional): a second page (volume 9 page 076 was switched on 2026-12-16:
 >   `bounded/076-outlines.json` written from a painted copy and `076.json` regenerated. The
 >   result was looked at and the old `076.jpg` deleted. The painted copy is kept in the
->   volume's fixes scraps, under `images/bounded/`. Still to do: rebuild *Vacation Time* and
->   sync the panel segments to the reader.)
+>   volume's fixes scraps, under `images/bounded/`. *Vacation Time* was rebuilt and the panel
+>   segments synced to the reader. Volume 21 page 024 was not done.)
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
 ## The problem

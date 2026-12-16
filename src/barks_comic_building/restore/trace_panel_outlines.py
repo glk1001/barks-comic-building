@@ -200,9 +200,14 @@ def write_page_outlines(  # noqa: PLR0913
         )
         raise OutlinesNotWrittenError(msg)
 
-    logger.info(
-        f'Traced {len(outlines)} outlines on "{get_abbrev_path(srce_file)}":\n{_describe(outlines)}'
+    # Say which image was traced. With a painted copy it is not the page, and the copy is
+    # the thing to look at if the outlines are wrong.
+    traced = (
+        f'on "{get_abbrev_path(srce_file)}"'
+        if image_file is None
+        else f'for "{get_abbrev_path(srce_file)}" on the copy "{image_file}"'
     )
+    logger.info(f"Traced {len(outlines)} outlines {traced}:\n{_describe(outlines)}")
 
     if dry_run:
         logger.info(f'Dry run: would write "{outlines_file}":\n{format_outlines(outlines)}')

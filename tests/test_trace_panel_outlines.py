@@ -99,6 +99,19 @@ def warnings() -> Iterator[list[str]]:
     logger.remove(handler_id)
 
 
+@pytest.fixture
+def traced() -> Iterator[list[str]]:
+    """Collect the loguru messages that say what was traced."""
+    messages: list[str] = []
+    handler_id = logger.add(
+        lambda msg: messages.append(msg.record["message"]),
+        level="INFO",
+        filter=lambda record: record["message"].startswith("Traced"),
+    )
+    yield messages
+    logger.remove(handler_id)
+
+
 class TestTracePanelOutlines:
     def test_an_l_shaped_panel_keeps_its_shape_and_the_panel_in_its_corner(self) -> None:
         outlines = trace_panel_outlines(draw_page(L_SHAPE, IN_THE_CORNER))
@@ -244,6 +257,28 @@ class TestWritePageOutlines:
         )
 
         assert is_near(outlines[0], LEFT_OF_THE_SLANT)
+
+    def test_the_log_names_the_painted_copy_that_was_traced(
+        self, tmp_path: Path, page: Page, traced: list[str]
+    ) -> None:
+        # Tracing volume 9 page 076 from a copy logged that the page itself was traced.
+        painted = tmp_path / "painted.png"
+        draw_page(LEFT_OF_THE_SLANT, RIGHT_OF_THE_SLANT).save(painted)
+
+        write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=painted
+        )
+
+        assert len(traced) == 1
+        assert f'on the copy "{painted}"' in traced[0]
+
+    def test_the_log_names_the_page_when_the_page_was_traced(
+        self, page: Page, traced: list[str]
+    ) -> None:
+        write_page_outlines(page.srce_file, page.override_files, expected_panels=2)
+
+        assert len(traced) == 1
+        assert "copy" not in traced[0]
 
     def test_a_painted_copy_of_another_size_is_refused(self, tmp_path: Path, page: Page) -> None:
         painted = tmp_path / "painted.png"

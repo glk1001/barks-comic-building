@@ -180,6 +180,15 @@ without `--force`, because the file may have been corrected by hand. Where a dra
 gutter and joins two panels, paint the gutter back on a copy of the page and trace that with
 `--image`.
 
+Giving a page outlines changes every one of its boxes, and can change how many panels it has.
+Two things outside this project keep what the segments said and have to be brought into step:
+
+- **The panel tags** (`Fantagraphics-restored-panel-tags`, written by `barks-ocr`) keep each
+  panel's box, and `barks-ocr` will not load a page whose boxes differ from its segments. Set
+  each row's `box` to the new one, and add or renumber rows if the panel count changed.
+- **The OCR groups and page capture** name panels by number. They only need changing if the
+  panels were renumbered.
+
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume
 27 page 36 is always `036.jpg` in volume 27 and `just panels 27 -p 36 --force`.

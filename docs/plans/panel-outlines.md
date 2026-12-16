@@ -15,7 +15,8 @@
 >   `bounded/076-outlines.json` written from a painted copy and `076.json` regenerated. The
 >   result was looked at and the old `076.jpg` deleted. The painted copy is kept in the
 >   volume's fixes scraps, under `images/bounded/`. *Vacation Time* was rebuilt and the panel
->   segments synced to the reader. Volume 21 page 024 was not done.)
+>   segments synced to the reader. Volume 21 page 024 was switched on the same day, as a third
+>   page: see its entry under stage 4.)
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 
 ## The problem
@@ -226,6 +227,26 @@ Two candidates. Both need a gutter repaired before they trace correctly.
   fix. But the page then goes from 6 panels to 7, so panels 5 and 6 are renumbered. Anything
   that names a panel of this page by number has to be checked: the OCR groups and any wiki
   `!panel`.
+
+  As done, 2026-12-16: the gutter was painted from x=1640 to x=1710. The trace gave seven
+  outlines and the validator found no fault. The inset is the new panel 6 and the old panel 6
+  is panel 7; panel 5 kept its number. What named the old numbers, and was changed to match:
+
+  - the OCR groups, `024-easyocr-gemini-prelim-groups.json`: the inset's text to panel 6 and
+    the right-hand panel's two groups to panel 7. This is what `barks-ocr`'s own rule gives
+    from the new boxes, and what Gemini's `panel_id` had said all along;
+  - the page capture, `024-page-capture.json`: its `panels_of_note` entry for the inset;
+  - the panel tags, `024.json`: a row for the inset with no tags yet, and the old row 6
+    renumbered.
+
+  The wiki named no panel of this page. The reader's search index is built from the OCR
+  groups and holds the old numbers until it is next rebuilt.
+
+**The panel tags are a consumer this plan missed.** `barks-ocr` keeps each panel's box in
+`Fantagraphics-restored-panel-tags` and refuses to load a page whose boxes differ from its
+segments. Outlines change every box of a page, so switching 22/062 and 9/076 on broke the
+panel-tags commands for both titles until each row's box was set to the new one. Do that
+whenever a page is switched on. The scores in those rows were measured on the old crops.
 
 ### Stage 5 (deferred): the consumers
 

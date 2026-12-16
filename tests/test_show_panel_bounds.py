@@ -18,6 +18,12 @@ all, only under the collection, so the direct route would fail on it. And the pa
 *labelled* with its volume page, because that is what the `bounded` override and the
 `barks-batch-panel-bounds` re-run are keyed by; the collection page number is only how
 the file was reached.
+
+The last part is about the two kinds of panel. A page whose panels a rectangle cannot
+hold has an outline for each, and this is the program such a page is checked with before
+its outlines are trusted. So it has to show an outline where there is one and a box where
+there is not, page by page, on both of its routes - and a page without outlines has to
+look exactly as it always did.
 """
 
 from __future__ import annotations
@@ -27,9 +33,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import pytest
 from barks_fantagraphics.barks_titles import Titles
+from barks_fantagraphics.panel_boxes import PagePanelBoxes, TitlePanelBoxes
 from PIL import Image
 
 from barks_comic_building.query import show_panel_bounds as spb
+from barks_comic_building.query.show_panel_bounds import _build_page_images, _draw_page
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -60,14 +68,44 @@ def write_page_png(path: Path) -> Path:
     return path
 
 
-def write_segments(path: Path) -> Path:
+# The same page with its top two panels as they really are: an L-shaped panel across the
+# top and down the right, and a panel in its corner. The third is an ordinary rectangle.
+OUTLINES = [
+    [[10, 10], [389, 10], [389, 289], [210, 289], [210, 150], [10, 150]],
+    [[10, 170], [190, 170], [190, 289], [10, 289]],
+    [[10, 310], [389, 310], [389, 589], [10, 589]],
+]
+OUTLINED_PANELS = [[10, 10, 380, 280], [10, 170, 181, 120], [10, 310, 380, 280]]
+
+GREEN = (0, 128, 0, 255)  # a panel's shape
+BLUE = (0, 90, 255, 255)  # the box round a panel that has an outline
+# On the left side of the L's box, between the L and the panel in its corner. The box is
+# three pixels wide there and the overall bound, drawn over it, covers the outer two.
+ON_THE_LS_BOX_ONLY = (12, 160)
+ON_THE_LS_INNER_EDGE = (100, 150)
+
+
+def write_segments(path: Path, *, with_outlines: bool = False) -> Path:
     """Write a panel segments json matching `PAGE_SIZE`."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps({"size": list(PAGE_SIZE), "panels": PANELS, "overall_bounds": OVERALL_BOUNDS})
-    )
+    segments: dict[str, Any] = {
+        "size": list(PAGE_SIZE),
+        "panels": OUTLINED_PANELS if with_outlines else PANELS,
+        "overall_bounds": OVERALL_BOUNDS,
+    }
+    if with_outlines:
+        segments["outlines"] = OUTLINES
+    path.write_text(json.dumps(segments))
 
     return path
+
+
+def has_colour(image: Image.Image, colour: tuple[int, int, int, int]) -> bool:
+    """Return whether any pixel of the image is exactly this colour."""
+    colours = image.getcolors(maxcolors=image.width * image.height)
+    assert colours is not None
+
+    return any(pixel == colour for _count, pixel in colours)
 
 
 class Staged:
@@ -234,3 +272,93 @@ class TestWhichBuilderIsUsed:
 
         # No location suffix: an ordinary story is not staged from anywhere.
         assert FakeViewer.last["window_title"] == "Panel bounds — Frozen Gold"
+
+
+class FakeComic:
+    """A story whose restored pages are the svg files it was given."""
+
+    def __init__(self, svg_files: list[Path]) -> None:
+        self._svg_files = svg_files
+
+    def get_srce_restored_svg_story_files(self, _page_types: object) -> list[Path]:
+        return self._svg_files
+
+
+class FakeDatabase:
+    """Hands out the one story, whatever title is asked for."""
+
+    def __init__(self, comic: FakeComic) -> None:
+        self._comic = comic
+
+    def get_comic_book(self, _title: str) -> FakeComic:
+        return self._comic
+
+
+class TestBothKindsOfPanel:
+    @staticmethod
+    def _page_boxes(segments_file: Path, label: str = "062") -> PagePanelBoxes:
+        return TitlePanelBoxes(NO_DATABASE).get_panel_boxes(segments_file, label)
+
+    def test_a_page_with_outlines_shows_each_outline_and_its_box(self, tmp_path: Path) -> None:
+        png = write_page_png(tmp_path / "062.svg.png")
+        segments = write_segments(tmp_path / "062.json", with_outlines=True)
+
+        image = _draw_page(png, self._page_boxes(segments))
+
+        assert image.getpixel(ON_THE_LS_INNER_EDGE) == GREEN
+        assert image.getpixel(ON_THE_LS_BOX_ONLY) == BLUE
+
+    def test_a_page_without_outlines_looks_as_it_always_did(self, tmp_path: Path) -> None:
+        png = write_page_png(tmp_path / "061.svg.png")
+        segments = write_segments(tmp_path / "061.json")
+
+        image = _draw_page(png, self._page_boxes(segments, "061"))
+
+        # Each panel is its box, heavily, and nothing is drawn in the outlined box's colour.
+        assert image.getpixel((100, 12)) == GREEN
+        assert not has_colour(image, BLUE)
+
+    def test_a_one_pager_with_outlines_shows_them(
+        self, staged: Staged, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        staged.stage_from_the_volume()
+        write_segments(staged.segments_source, with_outlines=True)
+        staged.install(monkeypatch)
+
+        [(label, image)] = spb.one_pager_page_images(NO_DATABASE, ONE_PAGER)
+
+        assert label == "095"
+        assert image.getpixel(ON_THE_LS_INNER_EDGE) == GREEN
+        assert image.getpixel(ON_THE_LS_BOX_ONLY) == BLUE
+
+    def test_a_title_can_mix_pages_with_outlines_and_pages_without(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each page is drawn by what its own segments file holds."""
+        svg_files = [tmp_path / "061.svg", tmp_path / "062.svg"]
+        for svg_file in svg_files:
+            write_page_png(tmp_path / f"{svg_file.name}.png")
+        segments = {
+            "061": write_segments(tmp_path / "061.json"),
+            "062": write_segments(tmp_path / "062.json", with_outlines=True),
+        }
+
+        class FakeTitlePanelBoxes:
+            def __init__(self, _database: object) -> None:
+                pass
+
+            def get_page_panel_boxes(self, _title: Titles) -> Any:  # noqa: ANN401
+                pages = {
+                    page: TestBothKindsOfPanel._page_boxes(file, page)
+                    for page, file in segments.items()
+                }
+                return type("Pages", (), {"pages": pages})
+
+        monkeypatch.setattr(spb, "TitlePanelBoxes", FakeTitlePanelBoxes)
+        database = cast("ComicsDatabase", FakeDatabase(FakeComic(svg_files)))
+
+        pages = dict(_build_page_images(database, "Frozen Gold"))
+
+        assert list(pages) == ["061", "062"]
+        assert not has_colour(pages["061"], BLUE)
+        assert pages["062"].getpixel(ON_THE_LS_BOX_ONLY) == BLUE

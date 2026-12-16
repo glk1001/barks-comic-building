@@ -1,13 +1,15 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built.** Tick a stage
+> Status: **proposed 2026-12-16, revised the same day after review; stages 1 and 2 built, and the code of stage 3.** Tick a stage
 > off here, with its commit, as it lands.
 >
 > - [x] Stage 1: trace outlines into an override file, and read it when bounding (reader
 >   `e5e909eb`; here, the commit that ticked this)
 > - [x] Stage 2: validate them, and notice when they are stale (reader `88b096db`; here, the
 >   commit that ticked this)
-> - [ ] Stage 3: show them, then switch on volume 22 page 062
+> - [ ] Stage 3: show them, then switch on volume 22 page 062 (the showing is built: reader
+>   `cc48af73`; here, the commit that added this note. Page 062 is not switched on yet: no
+>   library file has been written.)
 > - [ ] Stage 4 (optional): a second page
 > - [ ] Stage 5 (deferred): use them in `barks-wiki` and `barks-ocr`
 

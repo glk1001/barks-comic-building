@@ -171,10 +171,14 @@ just panels 22 -p 62 --force
 just show-panel-bounds 22 062
 ```
 
-The outlines are a trace, so look at them before trusting them. They are written once and read
-from then on; the command will not replace an existing file without `--force`, because the file
-may have been corrected by hand. Where a drawing crosses a gutter and joins two panels, paint
-the gutter back on a copy of the page and trace that with `--image`.
+The outlines are a trace, so look at them before trusting them. `show-panel-bounds` draws each
+outline heavily and, thinly in blue, the box round it: the box is what anything that does not
+know about outlines takes the panel to be. A page without outlines is shown as it always was.
+
+They are written once and read from then on; the command will not replace an existing file
+without `--force`, because the file may have been corrected by hand. Where a drawing crosses a
+gutter and joins two panels, paint the gutter back on a copy of the page and trace that with
+`--image`.
 
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume

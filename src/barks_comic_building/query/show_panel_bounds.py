@@ -1,4 +1,16 @@
-"""Show a title's restored pages with their panel bounds drawn on them."""
+"""Show a title's restored pages with their panels drawn on them.
+
+Both kinds of panel are shown, each page by what its panel segments hold. An ordinary
+panel is its box. A panel of a page that has outlines - one a rectangle cannot hold, an
+L-shaped panel or one beside a slanted gutter - is drawn as its outline, with the box
+round it drawn thinly in another colour. This is what such a page's outlines are checked
+with before they are trusted, so the box is shown too: it is what everything that does
+not know about outlines takes the panel to be.
+
+Nothing here tells the two kinds apart. The panels come from `TitlePanelBoxes`, which
+gives a panel its outline when the segments have one, and `draw_panel_bounds_on_image`
+draws whichever it is given.
+"""
 
 from pathlib import Path
 
@@ -35,7 +47,7 @@ APP_LOGGING_NAME = "span"
 
 
 def _draw_page(png_file: Path, page_panel_boxes: PagePanelBoxes) -> Image.Image:
-    """Return one restored page with its panel bounds drawn on.
+    """Return one restored page with its panels drawn on: boxes, or outlines where it has them.
 
     Args:
         png_file: The restored svg's png rendering.

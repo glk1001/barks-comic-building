@@ -147,6 +147,11 @@ panels volume *flags:
 panels-title title *flags:
     {{uv_run}} barks-batch-panel-bounds --work-dir {{restore_work_dir}}/panel-bounds --title "{{title}}" {{flags}}
 
+# Trace a page's panel outlines into its "bounded" outlines override (--panels N is required)
+[group('comics')]
+trace-outlines volume page *flags:
+    {{uv_run}} barks-trace-panel-outlines --volume {{volume}} --fanta-page {{page}} {{flags}}
+
 # Quickly browse a volume page
 [group('utils')]
 show-volume volume page:

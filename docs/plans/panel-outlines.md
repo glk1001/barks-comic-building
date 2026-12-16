@@ -1,9 +1,10 @@
 # Plan: non-rectangular panel outlines
 
-> Status: **proposed 2026-12-16, revised the same day after review; nothing built.** Tick a stage
+> Status: **proposed 2026-12-16, revised the same day after review; stage 1 built.** Tick a stage
 > off here, with its commit, as it lands.
 >
-> - [ ] Stage 1: trace outlines into an override file, and read it when bounding
+> - [x] Stage 1: trace outlines into an override file, and read it when bounding (reader
+>   `e5e909eb`; here, the commit that ticked this)
 > - [ ] Stage 2: validate them, and notice when they are stale
 > - [ ] Stage 3: show them, then switch on volume 22 page 062
 > - [ ] Stage 4 (optional): a second page
@@ -80,7 +81,7 @@ above are the same either way.
 - **A trace command writes that file.** It traces the restored page, or a painted copy given with
   `--image`, and takes the expected panel count. If the trace finds a different number, it fails
   and writes nothing. It will not overwrite an existing file without `--force`, because the file
-  may have been edited by hand.
+  may have been edited by hand. `--dry-run` traces and reports without writing.
 - **A joined gutter is repaired** by painting the gutter back on a copy of the page and tracing
   that, or by editing the points. The copy does not need to be kept.
 - **Bounding an opted-in page does not run Kumiko.** It reads the outlines, takes each panel's box
@@ -196,9 +197,10 @@ either side of it look exactly as they did.
 
 Two candidates. Both need a gutter repaired before they trace correctly.
 
-- **9/076.** Paint the gutter through "SPLAT!" on a copy of the restored page, trace the copy
-  with `--panels 7`, and delete `bounded/076.jpg` once the result has been checked. The panel
-  count does not change, so the numbering holds.
+- **9/076.** Paint the gutter through "SPLAT!" on a copy of the restored page and trace the copy
+  with `--panels 7`. Move `bounded/076.jpg` out of the directory before bounding the page, as a
+  page cannot have both, and delete it once the result has been checked. The panel count does
+  not change, so the numbering holds.
 - **21/024.** Paint the gutter through the tree's tip and trace with `--panels 7`. If the inset
   is confirmed as a panel the stored segments lack, this page has a real fault that outlines
   fix. But the page then goes from 6 panels to 7, so panels 5 and 6 are renumbered. Anything

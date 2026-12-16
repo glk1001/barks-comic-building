@@ -75,6 +75,7 @@ intspan
 jpgs
 jsonl
 kivy
+ksize
 kumiko
 labelpad
 Lanczos
@@ -139,6 +140,7 @@ set_xlabel
 sfil
 skimage
 smod
+Sobel
 spla
 srce
 srst

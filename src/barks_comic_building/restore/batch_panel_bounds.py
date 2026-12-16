@@ -54,7 +54,7 @@ COMIC_BUILDING_DIR = Path(__file__).parent.parent.parent.parent
 
 
 @dataclass(frozen=True)
-class _TitlePages:
+class TitlePages:
     """One title's work: the volume it sits in, and the page files to bound.
 
     The volume rather than the `ComicBook` it came from. The comic was only ever asked
@@ -180,7 +180,7 @@ def one_pagers_on_pages(volumes: list[int], fanta_pages: set[str] | None) -> lis
     return wanted
 
 
-def one_pager_job(comics_database: ComicsDatabase, title: Titles) -> _TitlePages | None:
+def one_pager_job(comics_database: ComicsDatabase, title: Titles) -> TitlePages | None:
     """Return the bounding job for a one-pager's single page, where its restored page is.
 
     For most that is the volume it lives in. The collection's copies are symlinks back
@@ -228,18 +228,26 @@ def one_pager_job(comics_database: ComicsDatabase, title: Titles) -> _TitlePages
         get_page_str(page) + JSON_FILE_EXT
     )
 
-    return _TitlePages(ENUM_TO_STR_TITLE[title], volume, [(restored_file(volume, page), dest_file)])
+    return TitlePages(ENUM_TO_STR_TITLE[title], volume, [(restored_file(volume, page), dest_file)])
 
 
-def _get_titles_to_process(
+def get_titles_to_process(
     comics_database: ComicsDatabase,
     title_list: list[str],
     fanta_pages: set[str] | None,
-) -> list[_TitlePages]:
+) -> list[TitlePages]:
     """Work out which pages of which titles to bound, before any of them are processed.
 
     Titles left with no wanted page are dropped. A one-pager in the list is built from
     its location rather than from a `ComicBook`, which it has no `.ini` for.
+
+    Args:
+        comics_database: The comics database.
+        title_list: The titles to look in.
+        fanta_pages: Keep these Fanta volume pages only; `None` means every page.
+
+    Returns:
+        Each title that has a wanted page, with its volume and its pages.
 
     Raises:
         typer.BadParameter: A requested page is in none of the titles - a mistyped page
@@ -247,7 +255,7 @@ def _get_titles_to_process(
             the pages that did match.
 
     """
-    titles_to_process: list[_TitlePages] = []
+    titles_to_process: list[TitlePages] = []
     matched_pages: set[str] = set()
 
     for title in title_list:
@@ -272,7 +280,7 @@ def _get_titles_to_process(
         matched_pages.update(dest_file.stem for _, dest_file in page_pairs)
         if page_pairs:
             titles_to_process.append(
-                _TitlePages(title, comics_database.get_fanta_volume_int(title), page_pairs)
+                TitlePages(title, comics_database.get_fanta_volume_int(title), page_pairs)
             )
 
     if fanta_pages is not None and (unmatched := fanta_pages - matched_pages):
@@ -305,7 +313,7 @@ def panel_bounds(
     """
     start = time.time()
 
-    titles_to_process = _get_titles_to_process(comics_database, title_list, fanta_pages)
+    titles_to_process = get_titles_to_process(comics_database, title_list, fanta_pages)
 
     # Every error line from here on, including those from the forked page workers,
     # carries this run id, so one run's errors can be told apart from the next in the

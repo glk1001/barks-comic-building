@@ -286,6 +286,10 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   whole panel's row (`find_absorbing_panels`), keeping its labels and clearing the scores.
   Renumbering a page's tags leaves `things-panels.tsv` in that repo stale until
   `barks-ocr-panel-things list` rewrites it. `barks-ocr` has had a small test suite since.
+- **The editor's overlays** (`kivy_editor` in `barks-ocr`): **done 2026-12-17**, `f2fc348`. It
+  framed every panel by its box, so on 9/076 the frame of panel 3 ran across panels 1 and 4
+  and the number 4 was drawn inside panel 3. The frames now follow the outline. Its crop is
+  still cut by the box, as a view has to be a rectangle.
 - **Splash pages** (`get_panel_area_fractions` in `barks_fantagraphics/splash_pages.py`): use the
   outline's area. A box overstates a shaped panel. Neither example page is near the 0.47 line
   today.

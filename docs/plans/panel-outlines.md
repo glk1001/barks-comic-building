@@ -17,11 +17,14 @@
 >   volume's fixes scraps, under `images/bounded/`. *Vacation Time* was rebuilt and the panel
 >   segments synced to the reader. Volume 21 page 024 was switched on the same day, as a third
 >   page: see its entry under stage 4.)
-> - [ ] Stage 5: use them in `barks-wiki` and `barks-ocr` (started 2026-12-16: text is assigned
+> - [x] Stage 5: use them in `barks-wiki` and `barks-ocr` (started 2026-12-16: text is assigned
 >   to a panel by its outline, and panel tags can be re-boxed. Reader `fd288280`; `barks-ocr`
 >   `c537cbe` and `e9a5be3`, then the overhang measure and merged panels in reader `0729bb95`
->   and `barks-ocr` `e96777b`, `5be1a66`, `5a17427`. Still to do: the wiki's crops, the OCR
->   crops, splash areas.)
+>   and `barks-ocr` `e96777b`, `5be1a66`, `5a17427`. Finished 2026-12-17 with the editor's
+>   frames (`barks-ocr` `f2fc348`), the wiki's crops (`barks-wiki` `e12ec272`, `0367443e`),
+>   splash areas (reader `875c6aea`) and the OCR crops (`barks-ocr` `b223674`, `92184d2`).
+>   Each consumer's entry below says what was done. Left over: the vision crops have not
+>   been tried on a real pass, and switching a page on is still several commands by hand.)
 
 ## The problem
 

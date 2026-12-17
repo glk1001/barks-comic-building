@@ -298,6 +298,11 @@ is recorded with `just outline-no`, in `outline-pages-no.tsv` beside the lists, 
 from then on; take its row out of that file to have it surveyed again. So the list is always
 what is left to decide.
 
+`outline-no` records only a page that is on the list, and names each one as it does, with its
+title and group, so that a mistyped number shows. A page that is not on the list is refused
+and said to be: it has outlines, or is rectangles, or is not a page of the volume. A page
+recorded already is left as it is, note and all.
+
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume
 27 page 36 is always `036.jpg` in volume 27 and `just panels 27 -p 36 --force`.

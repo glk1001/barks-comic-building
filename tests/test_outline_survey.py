@@ -391,7 +391,8 @@ class TestTheNoCommand:
             "072",
             "008",
         ]
-        assert "2 pages are left on the list" in result.output
+        assert "2 are left on the list" in result.output
+        assert "4/012  A Title, group A: recorded." in result.output
 
     def test_recording_a_page_twice_changes_nothing_the_second_time(self, tags_root: Path) -> None:
         runner = CliRunner()
@@ -401,8 +402,41 @@ class TestTheNoCommand:
         result = runner.invoke(survey_module.app, ["no", "--volume", "4", "12"])
 
         assert result.exit_code == 0, result.output
-        assert "1 were there already" in result.output
+        assert "4/012 is recorded already" in result.output
         assert {file.name: file.read_text() for file in tags_root.iterdir()} == before
+
+    def test_a_page_that_is_not_on_the_list_is_refused(self, tags_root: Path) -> None:
+        # 4/013 for 4/012: a slip of the finger must not put a page nobody looked at
+        # out of every later list.
+        result = CliRunner().invoke(survey_module.app, ["no", "--volume", "4", "13"])
+
+        assert result.exit_code == 1
+        assert "NOT recorded, as not on the list: 4/013" in result.output
+        assert not (tags_root / NO_FILE).exists()
+        assert len(read_list(tags_root / RANKED_LIST_FILE)) == 4
+
+    def test_the_listed_pages_beside_a_refused_one_are_still_recorded(
+        self, tags_root: Path
+    ) -> None:
+        result = CliRunner().invoke(survey_module.app, ["no", "--volume", "4", "12", "999"])
+
+        assert result.exit_code == 1
+        assert read_no_pages(tags_root / NO_FILE) == {(4, "012"): ""}
+        assert "NOT recorded, as not on the list: 4/999" in result.output
+
+    def test_a_page_number_that_is_not_a_number_records_nothing(self, tags_root: Path) -> None:
+        result = CliRunner().invoke(survey_module.app, ["no", "--volume", "4", "12", "x7"])
+
+        assert result.exit_code != 0
+        assert not (tags_root / NO_FILE).exists()
+
+    def test_there_has_to_be_a_list(self, tags_root: Path) -> None:
+        (tags_root / RANKED_LIST_FILE).unlink()
+
+        result = CliRunner().invoke(survey_module.app, ["no", "--volume", "4", "12"])
+
+        assert result.exit_code != 0
+        assert not (tags_root / NO_FILE).exists()
 
 
 class TestTheSheets:

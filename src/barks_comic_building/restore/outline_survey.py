@@ -693,27 +693,50 @@ def mark_no(
     note: str = typer.Option("", help="Why, kept beside each page."),
     log_level_str: LogLevelArg = "WARNING",
 ) -> None:
-    """Add pages to the file of those that stay as boxes, and take them off the lists."""
+    """Add listed pages to the file of those that stay as boxes, and take them off the lists."""
     init_logging(APP_LOGGING_NAME, "barks-cmds.log", log_level_str)
 
     tags_root = get_tags_root(ComicsDatabase())
     no_file = tags_root / NO_FILE
-    added = add_no_pages(no_file, volume, pages, note)
-    already = len(set(pages)) - len(added)
-    print(f'Recorded {len(added)} page(s) of volume {volume} in "{no_file}".')
-    if already:
-        print(f"{already} were there already.")
-
-    # Take them off the lists now: the next survey would, and that is minutes away.
     ranked_file = tags_root / RANKED_LIST_FILE
-    if not added or not ranked_file.is_file():
-        return
-    left = take_off_lists(
-        ranked_file,
-        tags_root / BY_VOLUME_LIST_FILE,
-        [(volume, page_str) for page_str in added],
-    )
-    print(f"{left} pages are left on the list. Their ranks are as the last survey gave.")
+    if not ranked_file.is_file():
+        msg = f'There is no list to take pages off, "{ranked_file}": write it first, with "pages".'
+        raise typer.BadParameter(msg)
+
+    # Only a page that is on the list is recorded. A mistyped number is then either
+    # refused, or is another listed page and is named here for what it is.
+    listed = {(int(row["volume"]), row["page"]): row for row in read_list(ranked_file)}
+    recorded = read_no_pages(no_file)
+    to_record: list[int] = []
+    refused: list[str] = []
+    for page in dict.fromkeys(pages):
+        key = volume, get_page_str(page)
+        name = f"{volume}/{key[1]}"
+        if key in recorded:
+            print(f'{name} is recorded already: "{recorded[key]}". Left as it is.')
+        elif key in listed:
+            to_record.append(page)
+            print(f"{name}  {listed[key]['title']}, group {listed[key]['group']}: recorded.")
+        else:
+            refused.append(name)
+
+    if to_record:
+        add_no_pages(no_file, volume, to_record, note)
+        # Off the lists now: the next survey would do it, and that is minutes away.
+        left = take_off_lists(
+            ranked_file,
+            tags_root / BY_VOLUME_LIST_FILE,
+            [(volume, get_page_str(page)) for page in to_record],
+        )
+        print(f'{len(to_record)} page(s) recorded in "{no_file}". {left} are left on the list.')
+
+    if refused:
+        print(
+            f"NOT recorded, as not on the list: {', '.join(refused)}. A page is off the list"
+            " if it has outlines, if its panels are rectangles the trace agrees with, or if"
+            " it is not a panel page of the volume."
+        )
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

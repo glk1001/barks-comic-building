@@ -230,6 +230,49 @@ What the steps are keeping in step:
   in the same step, because the tags' rows are what still hold the old boxes.
 - **The scores in the panel tags** were measured on the old crops. Nothing marks them stale.
 
+**Which pages to give outlines.** Nobody has to find them by leafing through the volumes.
+`just outline-pages` traces every panel page of the library the way `outline-page` would,
+writes nothing to any page, and lists the pages whose trace disagrees with their boxes. It
+takes a few minutes and is safe to run at any time.
+
+```bash
+just outline-pages                 # write the two lists (--workers N, 8 unless told)
+just outline-sheets                # draw the listed pages of groups A to D, every volume
+just outline-sheets --volume 9     # one volume's sheets again; --groups EF for the rest
+just outline-no 7 17 23            # pages 17 and 23 of volume 7 are to stay as boxes
+just outline-no 7 17 --note borderless   # with a one-word note of why
+```
+
+The list is written twice beside the panel tags, with the same rows: `outline-pages.tsv` has
+the worst page first, `outline-pages-by-volume.tsv` is in volume and page order. Each row has
+the page's group:
+
+| Group | What the trace found | What to do |
+|---|---|---|
+| A | a clean trace of the page's panels, and a box wrong by a tenth or more | `just outline-page`, as it stands |
+| B | a clean trace, and boxes off by less | the same, when the As are done |
+| C | the page is labelled irregular and a traced panel has many corners | look: a round panel traced rightly, or a borderless one where the box is the better answer |
+| D | the page is labelled irregular and the trace finds other panels than the segments | look: it needs a painted copy to trace (`--image`), or its segments are wrong |
+| E, F | as D and C, on a page not labelled irregular | mostly a trace gone wrong on a page of plain rectangles |
+
+A one-pager is listed under its own volume and page, which is what `outline-page` takes, even
+where its restored page is in the collection. Articles are not surveyed.
+
+"A box wrong by a tenth" is the larger of how much of the panel its box leaves out and how
+much of the box is not the panel; `worst_pct` and `worst_panel` say which box and by how much.
+"Labelled irregular" is the `irregular_panels` label `barks-ocr-panel-tags irregular-label`
+keeps in the panel tags. A volume never reviewed for it has no labels, so its irregular pages
+sit in E and F with nothing to tell them from the trace failures there.
+
+The sheets go under the panel tags' `sheets/outlines/`, a folder per volume, 18 pages to a
+sheet: each page with its trace in red over its boxes in blue, captioned with its group and
+its rank in the list. Drawing a volume replaces that volume's old sheets.
+
+A page leaves the list when it has outlines. One that is looked at and should stay as boxes
+is recorded with `just outline-no`, in `outline-pages-no.tsv` beside the lists, and is left out
+from then on; take its row out of that file to have it surveyed again. So the list is always
+what is left to decide.
+
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume
 27 page 36 is always `036.jpg` in volume 27 and `just panels 27 -p 36 --force`.

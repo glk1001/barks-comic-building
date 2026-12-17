@@ -157,6 +157,21 @@ trace-outlines volume page *flags:
 outline-page volume page *flags:
     {{uv_run}} barks-outline-page --work-dir {{restore_work_dir}} --volume {{volume}} --fanta-page {{page}} {{flags}}
 
+# List the pages a trial trace says are not their boxes: outline-pages.tsv beside the panel tags
+[group('comics')]
+outline-pages *flags:
+    {{uv_run}} barks-outline-survey pages {{flags}}
+
+# Draw the listed pages with trace (red) over boxes (blue), a volume at a time (--volume 9, --groups ABCD)
+[group('comics')]
+outline-sheets *flags:
+    {{uv_run}} barks-outline-survey sheets {{flags}}
+
+# Record pages that are to stay as boxes, so they leave the list (--note WORD)
+[group('comics')]
+outline-no volume +pages:
+    {{uv_run}} barks-outline-survey no --volume {{volume}} {{pages}}
+
 # Quickly browse a volume page
 [group('utils')]
 show-volume volume page:

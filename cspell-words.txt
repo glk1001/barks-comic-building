@@ -8,6 +8,7 @@ behaviour
 blake
 blit
 boldtable
+borderless
 boxlayout
 bpan
 bres
@@ -20,6 +21,7 @@ cbz
 ccbdl
 chrn
 chrono
+chunksize
 cmyk
 codepoint
 colorfmt
@@ -46,6 +48,7 @@ figsize
 filt
 fontsize
 fontweight
+frameless
 fromarray
 fttl
 getchannel

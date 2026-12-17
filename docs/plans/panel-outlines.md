@@ -27,6 +27,8 @@
 >   been tried on a real pass.)
 > - [x] After the plan: one command to switch a page on, `just outline-page` (2026-12-17; see
 >   "Switching a page on" below. `barks-ocr` `179ed51` for the OCR renumbering it needed.)
+> - [x] After the plan: which pages need outlines, `just outline-pages` (2026-12-17; see
+>   "Which pages" below.)
 
 ## The problem
 
@@ -355,6 +357,36 @@ had to say 6, and nothing but its words shows that.
 Not exercised on real data: the first step's writing path, and a follow-through that has
 something to do. Both steps were run as dry runs on the three converted pages, which the
 tags step finds in step. The first real use is the next page.
+
+## Which pages
+
+Three pages have outlines, and nobody knew how many should. `just outline-pages`
+(`restore/outline_survey.py`) answers it by tracing every panel page the way `outline-page`
+would, writing nothing to any page, and comparing each trace with the page's boxes. The
+README has the commands and what the groups mean. On 2026-12-17, of 5,825 pages:
+
+| Group | Pages | |
+|---|---|---|
+| A | 168 | a clean trace, and a box wrong by a tenth or more: ready to be done |
+| B | 110 | a clean trace, boxes off by less |
+| C | 295 | labelled irregular, a traced panel has many corners: round, or borderless |
+| D | 138 | labelled irregular, the trace finds other panels than the segments |
+| E, F | 657 | as D and C on pages not labelled irregular: mostly trace failures |
+
+4,343 are rectangles the trace agrees with. So the work is in the hundreds of pages, half of
+group A in volumes 8 to 10, and it is done a page at a time.
+
+What the survey cannot tell, and a look can. In C, a round panel traced rightly from a
+borderless one where the trace hugs the drawing and the box is the better answer. In D, a
+page that needs a painted copy from one whose segments are wrong. `just outline-sheets` draws
+the pages for that look, and `just outline-no` records a page that is to stay as boxes, so the
+list is what is left to decide.
+
+Not yet known: the panel tags of volumes 16, 23, 24, 26 and 30 have no irregular label on
+any page, and volume 31 has no panel tags. That looks like volumes never reviewed for it
+(16/194 has a plainly slanted gutter and no label).
+If so, their irregular pages with curved panels or crossed gutters are among their E and F
+rows, with nothing to tell them from trace failures.
 
 ## To decide
 

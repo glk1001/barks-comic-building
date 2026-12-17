@@ -277,8 +277,8 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
 - **OCR crops** (`vision_prep`): blank out what lies outside the outline, so panel 1 does not show
   the top of panel 2.
 
-  **Half done 2026-12-17**, `barks-ocr` `b223674`. There turned out to be two kinds of crop
-  and they want different things.
+  **Done 2026-12-17**, `barks-ocr` `b223674` and `92184d2`. There turned out to be two
+  kinds of crop and they want different things.
 
   *Panel-tag crops*, the ones Jev, the pixel score and the contact sheets see, are done: a
   panel that has an outline is cut to it, the rest paper colour, at the box's size
@@ -289,11 +289,13 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   were in the next panel fell away (9/076 panel 2, kite 0.37 to 0.04). Switching a page on
   has to include this step.
 
-  *Vision-pass crops* (`vision_prep`, `vision_seed`) are **not done, and must not simply
-  be blanked**: that pass reads lettering, and lettering overhangs gutters. Cut to its
-  outline, 9/076 panel 4 loses the foot of the S of "SPLAT!". Yet as they stand, five of
-  that page's seven crops show another panel's lettering, two of them a whole balloon.
-  What to do instead is still to be decided.
+  *Vision-pass crops* (`vision_prep`, `vision_seed`) **must not be blanked**: that pass
+  reads lettering, and lettering overhangs gutters. Cut to its outline, 9/076 panel 4
+  loses the foot of the S of "SPLAT!". Yet as they stood, five of that page's seven crops
+  showed another panel's lettering, two of them a whole balloon. So nothing is cut: what
+  lies outside the outline is washed out to 30% of its own colour, and the groups the OCR
+  places in the panel are kept at full strength wherever they lie. The vision-pass skill
+  says that washed-out lettering is the next panel's. **Not yet tried on a real pass.**
 - **Text to panel** (`gemini_grouper`, `vision_seed`, `ocr_check`): test against the outline. These
   take the first box that contains the text, and "SOON!" is inside panel 1's box today and will
   be after. The stored groups correctly say panel 2; only re-grouping the page would get it

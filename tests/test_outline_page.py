@@ -201,18 +201,29 @@ class TestGetFollowThroughSteps:
         # Renumbered panels move group ids, and the build refuses entities tagged by the
         # old ones.
         search = next(
-            step for step in _steps(repos, is_renumbered=True) if step.name == STEP_SEARCH
+            step
+            for step in _steps(repos, is_renumbered=True, search_index=True)
+            if step.name == STEP_SEARCH
         )
 
         assert search.argv == ("just", "create-index", "--tag")
         assert search.cwd == repos.ocr
 
-    def test_the_search_index_is_rebuilt_only_if_panels_were_renumbered(self, repos: Repos) -> None:
-        assert STEP_SEARCH in _to_run(_steps(repos, is_renumbered=True))
+    def test_the_search_index_is_not_rebuilt_unless_asked_for(self, repos: Repos) -> None:
+        # It takes minutes, and one rebuild serves any number of pages.
+        for renumbered in (True, False, None):
+            assert STEP_SEARCH not in _to_run(_steps(repos, is_renumbered=renumbered))
 
+    def test_a_renumbered_page_says_the_search_index_is_owed(self, repos: Repos) -> None:
+        renumbered = next(
+            step for step in _steps(repos, is_renumbered=True) if step.name == STEP_SEARCH
+        )
         not_renumbered = next(
             step for step in _steps(repos, is_renumbered=False) if step.name == STEP_SEARCH
         )
+
+        assert "--search-index" in renumbered.skipped_because
+        assert "just create-index --tag" in renumbered.skipped_because
         assert not_renumbered.skipped_because == "no panel was renumbered"
 
     def test_the_search_index_is_not_rebuilt_on_a_guess(self, repos: Repos) -> None:
@@ -224,7 +235,7 @@ class TestGetFollowThroughSteps:
         assert "--search-index" in unknown.skipped_because
 
     def test_the_search_index_can_be_asked_for(self, repos: Repos) -> None:
-        for renumbered in (False, None):
+        for renumbered in (True, False, None):
             steps = _steps(repos, is_renumbered=renumbered, search_index=True)
             assert STEP_SEARCH in _to_run(steps)
 
@@ -239,7 +250,7 @@ class TestGetFollowThroughSteps:
     def test_a_page_no_title_owns_is_not_built_or_put_to_jev(self, repos: Repos) -> None:
         steps = get_follow_through_steps(1, "250", "", repos, is_renumbered=True, jev=True)
 
-        assert _to_run(steps) == [STEP_TAGS, STEP_WIKI, STEP_SYNC, STEP_SEARCH]
+        assert _to_run(steps) == [STEP_TAGS, STEP_WIKI, STEP_SYNC]
         build = next(step for step in steps if step.name == STEP_BUILD)
         assert build.skipped_because == "no title owns this page"
 

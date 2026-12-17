@@ -24,7 +24,9 @@ with `barks-show-panel-bounds`.
    and says what each should say. Correct them and run again with `--figures-checked`;
 3. the panel segments are synced to the reader;
 4. the page's title is built again, as the built comic is now older than its segments;
-5. the entities are tagged again and the search index rebuilt, if panels were renumbered;
+5. with `--search-index`, the entities are tagged again and the search index rebuilt.
+   It is owed when panels were renumbered, takes minutes, and one rebuild serves any
+   number of pages, so it is not done unless asked for;
 6. with `--jev`, the page's panels are put to Jev again, as its scores were measured on
    crops by box. That is billed, so it is not done unless asked for.
 
@@ -253,7 +255,9 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
         is_renumbered: Whether the page's panels were renumbered, or None if that is not
             known because the page was not given its outlines by this command.
         jev: Whether to put the page's panels to Jev again. It is billed.
-        search_index: Rebuild the search index whether or not panels were renumbered.
+        search_index: Whether to tag the entities again and rebuild the search index.
+            It takes minutes and one rebuild serves any number of pages, so it is not
+            done unless asked for.
         figures_checked: The wiki's figures that named a renumbered panel have been
             corrected, so its index is to be rebuilt without stopping for them.
         skip: The names of steps to leave out.
@@ -267,8 +271,15 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     no_title = "" if title else "no title owns this page"
     not_asked = "it is billed: add --jev to run it"
 
-    if search_index or is_renumbered:
+    if search_index:
         no_search = ""
+    elif is_renumbered:
+        no_search = (
+            "it takes minutes, so it waits to be asked for. The page's panels were"
+            " renumbered and search shows their old numbers until it is done: add"
+            ' --search-index, or run "just create-index --tag" in barks-ocr once, after'
+            " the last page"
+        )
     elif is_renumbered is None:
         no_search = (
             "not known whether panels were renumbered, as this command did not make the"
@@ -721,8 +732,8 @@ def main(  # noqa: PLR0913
     ),
     search_index: bool = typer.Option(
         default=False,
-        help="Second step: rebuild the search index even if no panel is known to have"
-        " been renumbered.",
+        help="Second step: also tag the entities again and rebuild the search index. It"
+        " takes minutes, and is owed once after pages whose panels were renumbered.",
     ),
     figures_checked: bool = typer.Option(
         default=False,

@@ -24,7 +24,9 @@
 >   frames (`barks-ocr` `f2fc348`), the wiki's crops (`barks-wiki` `e12ec272`, `0367443e`),
 >   splash areas (reader `875c6aea`) and the OCR crops (`barks-ocr` `b223674`, `92184d2`).
 >   Each consumer's entry below says what was done. Left over: the vision crops have not
->   been tried on a real pass, and switching a page on is still several commands by hand.)
+>   been tried on a real pass.)
+> - [x] After the plan: one command to switch a page on, `just outline-page` (2026-12-17; see
+>   "Switching a page on" below. `barks-ocr` `179ed51` for the OCR renumbering it needed.)
 
 ## The problem
 
@@ -334,6 +336,25 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   counted as a box is so the two kinds compare. On 9/076 the seven shares came to 1.25 of
   the page by box and come to 0.95 by outline. No splash page changes: the largest panel
   of the three converted pages is 0.28.
+
+## Switching a page on
+
+Three pages were switched on by hand, and each time something outside the segments was found
+to be holding the old panels: first the panel tags, then the OCR groups and page capture,
+then the Jev scores, then the wiki's figures. `just outline-page` (`restore/outline_page.py`)
+is that list as one command in two steps, with the look at the trace between them. The README
+has the commands and the table of what the second step runs.
+
+What it had to have built first, in `barks-ocr`: `rebox --renumber` now renumbers a page's OCR
+groups and the notes of its page capture, which on 21/024 was three groups and a note changed
+by hand. A panel still on the page takes its number with it; a new panel takes the lettering
+wholly inside it. Replayed on 21/024 from the commits before the hand edit, the groups file
+comes out byte for byte. The capture's note is listed and not changed: it said panel 5 and
+had to say 6, and nothing but its words shows that.
+
+Not exercised on real data: the first step's writing path, and a follow-through that has
+something to do. Both steps were run as dry runs on the three converted pages, which the
+tags step finds in step. The first real use is the next page.
 
 ## To decide
 

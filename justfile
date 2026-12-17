@@ -152,6 +152,11 @@ panels-title title *flags:
 trace-outlines volume page *flags:
     {{uv_run}} barks-trace-panel-outlines --volume {{volume}} --fanta-page {{page}} {{flags}}
 
+# Give a page outlines (--panels N), then bring everything else into step (--follow-through)
+[group('comics')]
+outline-page volume page *flags:
+    {{uv_run}} barks-outline-page --work-dir {{restore_work_dir}} --volume {{volume}} --fanta-page {{page}} {{flags}}
+
 # Quickly browse a volume page
 [group('utils')]
 show-volume volume page:

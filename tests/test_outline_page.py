@@ -1,0 +1,516 @@
+"""Giving a page outlines: how its panels changed, and what then has to be run."""
+
+# ruff: noqa: PLR2004
+
+import json
+from pathlib import Path
+
+import pytest
+from comic_utils.panel_override_files import PanelOverrideFiles
+from comic_utils.panel_segmentation import get_outline_box
+from PIL import Image, ImageDraw
+
+from barks_comic_building.restore import outline_page as outline_module
+from barks_comic_building.restore.outline_page import (
+    SKIPPABLE_STEPS,
+    STEP_BUILD,
+    STEP_JEV,
+    STEP_SEARCH,
+    STEP_SYNC,
+    STEP_TAGS,
+    STEP_WIKI,
+    OutlinedPage,
+    Repos,
+    Step,
+    get_before_file,
+    get_follow_through_steps,
+    get_panel_changes,
+    keep_before_copy,
+    run_steps,
+)
+
+# A page of two rows. Its bottom row was read as two panels: an L-shaped one, whose box
+# holds an inset, and the panel to its right.
+TOP = [100, 100, 1700, 600]
+BOTTOM_L = [100, 800, 1000, 600]
+BOTTOM_RIGHT = [1200, 800, 600, 600]
+INSET = [800, 800, 300, 250]
+
+# Another page: the segmenter cut the wide bottom panel in two.
+LEFT_PIECE = [100, 800, 1000, 600]
+RIGHT_PIECE = [1150, 800, 650, 600]
+WHOLE = [100, 798, 1700, 604]
+
+
+class TestGetPanelChanges:
+    def test_boxes_that_only_moved(self) -> None:
+        moved = [[102, 99, 1696, 603], [101, 802, 998, 597], [1203, 800, 596, 600]]
+
+        changes = get_panel_changes([TOP, BOTTOM_L, BOTTOM_RIGHT], moved)
+
+        assert changes.moves == "1>1 2>2 3>3"
+        assert not changes.is_renumbered
+        assert changes.describe() == "All 3 panels kept their numbers; only their boxes moved."
+
+    def test_a_gained_panel_renumbers_the_ones_after_it(self) -> None:
+        changes = get_panel_changes(
+            [TOP, BOTTOM_L, BOTTOM_RIGHT], [TOP, BOTTOM_L, INSET, BOTTOM_RIGHT]
+        )
+
+        assert changes.moves == "1>1 2>2 new>3 3>4"
+        assert changes.gained == (3,)
+        assert changes.has_new_numbers
+        assert changes.is_renumbered
+        assert changes.describe() == "3 -> 4 panels: 1>1 2>2 new>3 3>4. New: 3."
+
+    def test_a_gained_last_panel_is_still_a_renumbering(self) -> None:
+        # No old panel has a new number, but the page's groups may belong to the new one.
+        changes = get_panel_changes([TOP, BOTTOM_L], [TOP, BOTTOM_L, BOTTOM_RIGHT])
+
+        assert not changes.has_new_numbers
+        assert changes.is_renumbered
+
+    def test_a_split_panel_made_whole(self) -> None:
+        changes = get_panel_changes([TOP, LEFT_PIECE, RIGHT_PIECE], [TOP, WHOLE])
+
+        assert changes.moves == "1>1 2>2 3>part of 2"
+        assert changes.merged == (3,)
+        assert changes.lost == ()
+        assert changes.is_renumbered
+        assert "Now pieces of a whole panel: old 3." in changes.describe()
+
+    def test_a_lost_panel_is_said_loudly(self) -> None:
+        changes = get_panel_changes([TOP, BOTTOM_L, BOTTOM_RIGHT], [TOP, BOTTOM_L])
+
+        assert changes.moves == "1>1 2>2 3>nothing"
+        assert changes.lost == (3,)
+        assert "GONE: old 3." in changes.describe()
+        assert "check the outlines" in changes.describe()
+
+
+@pytest.fixture
+def repos(tmp_path: Path) -> Repos:
+    """Return four repositories side by side, as they are kept."""
+    found = Repos.beside(tmp_path / "barks-comic-building")
+    for repo in (found.own, found.ocr, found.reader, found.wiki):
+        repo.mkdir()
+    return found
+
+
+def _steps(  # noqa: PLR0913 -- the options of the function under test.
+    repos: Repos,
+    *,
+    is_renumbered: bool | None = True,
+    jev: bool = False,
+    search_index: bool = False,
+    figures_checked: bool = False,
+    skip: frozenset[str] = frozenset(),
+) -> list[Step]:
+    return get_follow_through_steps(
+        9,
+        "076",
+        "Vacation Time",
+        repos,
+        is_renumbered=is_renumbered,
+        jev=jev,
+        search_index=search_index,
+        figures_checked=figures_checked,
+        skip=skip,
+    )
+
+
+def _to_run(steps: list[Step]) -> list[str]:
+    return [step.name for step in steps if not step.skipped_because]
+
+
+class TestGetFollowThroughSteps:
+    def test_the_steps_are_in_the_order_they_depend_on_each_other(self, repos: Repos) -> None:
+        names = [step.name for step in _steps(repos)]
+
+        # The quick steps that can stop the rest come before the slow ones.
+        assert names == [
+            STEP_TAGS,
+            STEP_WIKI,
+            STEP_SYNC,
+            STEP_BUILD,
+            STEP_SEARCH,
+            STEP_JEV,
+            STEP_JEV,
+        ]
+
+    def test_jev_is_billed_and_not_run_unless_asked_for(self, repos: Repos) -> None:
+        assert STEP_JEV not in _to_run(_steps(repos))
+        assert _to_run(_steps(repos, jev=True)).count(STEP_JEV) == 2
+
+        not_run = [step for step in _steps(repos) if step.name == STEP_JEV]
+        assert all("billed" in step.skipped_because for step in not_run)
+
+    def test_each_command_names_the_one_page(self, repos: Repos) -> None:
+        by_name = {step.name: step for step in _steps(repos)}
+
+        tags = by_name[STEP_TAGS]
+        assert tags.argv[-7:] == (
+            "rebox",
+            "--volume",
+            "9",
+            "--page",
+            "76",
+            "--write",
+            "--renumber",
+        )
+        assert tags.cwd == repos.ocr
+        assert by_name[STEP_BUILD].argv[-2:] == ("--title", "Vacation Time")
+        assert by_name[STEP_BUILD].cwd == repos.own
+
+    def test_the_tags_step_can_report_without_writing(self, repos: Repos) -> None:
+        tags = next(step for step in _steps(repos) if step.name == STEP_TAGS)
+
+        assert tags.preview_argv == tags.argv[:-2]
+        assert "--write" not in tags.preview_argv
+
+    def test_jev_is_asked_about_the_page_and_not_its_whole_title(self, repos: Repos) -> None:
+        jev_steps = [step for step in _steps(repos, jev=True) if step.name == STEP_JEV]
+
+        assert [step.argv[4] for step in jev_steps] == [
+            "barks-ocr-panel-tags",
+            "barks-ocr-panel-things",
+        ]
+        for step in jev_steps:
+            assert step.argv[-5:] == ("--title", "Vacation Time", "--page", "76", "--force")
+
+    def test_the_wiki_index_runs_in_the_wiki_with_the_readers_environment(
+        self, repos: Repos
+    ) -> None:
+        wiki = next(step for step in _steps(repos) if step.name == STEP_WIKI)
+
+        assert wiki.cwd == repos.wiki
+        assert wiki.argv[:4] == ("uv", "run", "--project", str(repos.reader))
+
+    def test_the_wiki_index_stops_for_renumbered_figures_until_they_are_checked(
+        self, repos: Repos
+    ) -> None:
+        stops = next(step for step in _steps(repos) if step.name == STEP_WIKI)
+        goes_on = next(
+            step for step in _steps(repos, figures_checked=True) if step.name == STEP_WIKI
+        )
+
+        assert "--renumbered-ok" not in stops.argv
+        assert goes_on.argv == (*stops.argv, "--renumbered-ok")
+
+    def test_the_search_index_is_rebuilt_only_if_panels_were_renumbered(self, repos: Repos) -> None:
+        assert STEP_SEARCH in _to_run(_steps(repos, is_renumbered=True))
+
+        not_renumbered = next(
+            step for step in _steps(repos, is_renumbered=False) if step.name == STEP_SEARCH
+        )
+        assert not_renumbered.skipped_because == "no panel was renumbered"
+
+    def test_the_search_index_is_not_rebuilt_on_a_guess(self, repos: Repos) -> None:
+        unknown = next(
+            step for step in _steps(repos, is_renumbered=None) if step.name == STEP_SEARCH
+        )
+
+        assert "not known" in unknown.skipped_because
+        assert "--search-index" in unknown.skipped_because
+
+    def test_the_search_index_can_be_asked_for(self, repos: Repos) -> None:
+        for renumbered in (False, None):
+            steps = _steps(repos, is_renumbered=renumbered, search_index=True)
+            assert STEP_SEARCH in _to_run(steps)
+
+    def test_a_skipped_step_is_listed_and_not_run(self, repos: Repos) -> None:
+        steps = _steps(repos, skip=frozenset({STEP_BUILD, STEP_SEARCH}))
+
+        assert _to_run(steps) == [STEP_TAGS, STEP_WIKI, STEP_SYNC]
+        assert len(steps) == 7  # all of them are still listed
+        build = next(step for step in steps if step.name == STEP_BUILD)
+        assert build.skipped_because == "left out with --skip"
+
+    def test_a_page_no_title_owns_is_not_built_or_put_to_jev(self, repos: Repos) -> None:
+        steps = get_follow_through_steps(1, "250", "", repos, is_renumbered=True, jev=True)
+
+        assert _to_run(steps) == [STEP_TAGS, STEP_WIKI, STEP_SYNC, STEP_SEARCH]
+        build = next(step for step in steps if step.name == STEP_BUILD)
+        assert build.skipped_because == "no title owns this page"
+
+    def test_a_repository_that_is_not_there_is_not_run_in(self, repos: Repos) -> None:
+        repos.wiki.rmdir()
+
+        steps = _steps(repos)
+
+        assert STEP_WIKI not in _to_run(steps)
+        wiki = next(step for step in steps if step.name == STEP_WIKI)
+        assert str(repos.wiki) in wiki.skipped_because
+
+    def test_every_step_that_can_be_skipped_is_a_step(self, repos: Repos) -> None:
+        assert set(SKIPPABLE_STEPS) <= {step.name for step in _steps(repos)}
+
+    def test_a_command_with_a_space_in_it_is_quoted_for_typing(self, repos: Repos) -> None:
+        build = next(step for step in _steps(repos) if step.name == STEP_BUILD)
+
+        assert build.command.endswith('--title "Vacation Time"')
+
+
+class TestRunSteps:
+    @staticmethod
+    def _step(name: str, skipped_because: str = "") -> Step:
+        return Step(name, f"do {name}", ("true",), Path(), skipped_because)
+
+    def test_the_steps_are_run_in_order(self) -> None:
+        ran: list[str] = []
+
+        def runner(step: Step) -> int:
+            ran.append(step.name)
+            return 0
+
+        code = run_steps([self._step("a"), self._step("b")], runner, dry_run=False)
+
+        assert code == 0
+        assert ran == ["a", "b"]
+
+    def test_a_skipped_step_is_not_run(self) -> None:
+        ran: list[str] = []
+
+        def runner(step: Step) -> int:
+            ran.append(step.name)
+            return 0
+
+        run_steps([self._step("a", "billed"), self._step("b")], runner, dry_run=False)
+
+        assert ran == ["b"]
+
+    def test_the_first_failure_stops_the_rest(self, capsys: pytest.CaptureFixture[str]) -> None:
+        ran: list[str] = []
+
+        def runner(step: Step) -> int:
+            ran.append(step.name)
+            return 3 if step.name == "b" else 0
+
+        steps = [self._step("a"), self._step("b"), self._step("c"), self._step("d", "billed")]
+        code = run_steps(steps, runner, dry_run=False)
+
+        assert code == 3
+        assert ran == ["a", "b"]
+        out = capsys.readouterr().out
+        assert "FAILED: b gave exit code 3" in out
+        assert "c: do c" in out
+        assert "d: do d" not in out.split("FAILED")[1]
+
+    def test_a_dry_run_runs_nothing_and_prints_every_command(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def runner(_step: Step) -> int:
+            pytest.fail("a dry run ran a command")
+
+        code = run_steps([self._step("a"), self._step("b", "billed")], runner, dry_run=True)
+
+        assert code == 0
+        out = capsys.readouterr().out
+        assert out.count("   true") == 2
+        assert "dry run: not run." in out
+        assert "NOT RUN: billed." in out
+
+    def test_a_dry_run_runs_a_steps_reporting_form(self) -> None:
+        ran: list[tuple[str, ...]] = []
+
+        def runner(step: Step) -> int:
+            ran.append(step.argv)
+            return 0
+
+        step = Step("tags", "move the tags", ("rebox", "--write"), Path(), "", ("rebox",))
+        run_steps([step, self._step("b")], runner, dry_run=True)
+
+        assert ran == [("rebox",)]
+
+    def test_a_skipped_steps_reporting_form_is_not_run_either(self) -> None:
+        def runner(_step: Step) -> int:
+            pytest.fail("a skipped step ran")
+
+        step = Step("tags", "move the tags", ("rebox", "--write"), Path(), "left out", ("rebox",))
+
+        assert run_steps([step], runner, dry_run=True) == 0
+
+
+class TestKeepBeforeCopy:
+    BOXES_ONLY = {"size": [2000, 3000], "panels": [TOP, BOTTOM_L]}  # noqa: RUF012
+    WITH_OUTLINES = {  # noqa: RUF012
+        "size": [2000, 3000],
+        "panels": [TOP],
+        "outlines": [[[100, 100], [1799, 100], [1799, 699], [100, 699]]],
+    }
+
+    def test_segments_without_outlines_are_kept(self, tmp_path: Path) -> None:
+        segments_file = tmp_path / "024.json"
+        segments_file.write_text(json.dumps(self.BOXES_ONLY))
+        before_file = get_before_file(tmp_path / "work", 21, "024")
+
+        before = keep_before_copy(segments_file, before_file)
+
+        assert before == self.BOXES_ONLY
+        assert json.loads(before_file.read_text()) == self.BOXES_ONLY
+        assert before_file.name == "21-024.before.json"
+
+    def test_tracing_again_does_not_replace_the_true_before(self, tmp_path: Path) -> None:
+        segments_file = tmp_path / "024.json"
+        before_file = get_before_file(tmp_path / "work", 21, "024")
+        segments_file.write_text(json.dumps(self.BOXES_ONLY))
+        keep_before_copy(segments_file, before_file)
+        # The page now has outlines, and is traced a second time to correct them.
+        segments_file.write_text(json.dumps(self.WITH_OUTLINES))
+
+        before = keep_before_copy(segments_file, before_file)
+
+        assert before == self.BOXES_ONLY
+        assert json.loads(before_file.read_text()) == self.BOXES_ONLY
+
+    def test_a_page_that_already_had_outlines_has_no_known_before(self, tmp_path: Path) -> None:
+        segments_file = tmp_path / "024.json"
+        segments_file.write_text(json.dumps(self.WITH_OUTLINES))
+        before_file = get_before_file(tmp_path / "work", 21, "024")
+
+        assert keep_before_copy(segments_file, before_file) is None
+        assert not before_file.exists()
+
+    def test_a_page_with_no_segments_has_no_before(self, tmp_path: Path) -> None:
+        before_file = get_before_file(tmp_path / "work", 21, "024")
+
+        assert keep_before_copy(tmp_path / "024.json", before_file) is None
+
+
+PAGE_SIZE = (400, 600)
+# An L-shaped panel across the top and down the right, and a panel in its corner.
+L_SHAPE = [(20, 20), (380, 20), (380, 280), (220, 280), (220, 140), (20, 140)]
+IN_THE_CORNER = [(20, 160), (200, 160), (200, 280), (20, 280)]
+# What a rectangle-only segmenter made of them: the L's box, which holds the corner panel.
+L_BOX_ONLY = {"size": list(PAGE_SIZE), "panels": [[20, 20, 361, 261]]}
+
+
+class TestTheFirstStep:
+    """Tracing a drawn page: what is written, and what is said about its panels."""
+
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> OutlinedPage:
+        image = Image.new("RGB", PAGE_SIZE, "white")
+        draw = ImageDraw.Draw(image)
+        for panel in (L_SHAPE, IN_THE_CORNER):
+            draw.polygon(panel, fill=(170, 210, 230), outline="black", width=3)
+        srce_file = tmp_path / "restored" / "062.png"
+        srce_file.parent.mkdir()
+        image.save(srce_file)
+
+        override_files = PanelOverrideFiles(tmp_path / "fixes" / "bounded", "062")
+        override_files.bounded_dir.mkdir(parents=True)
+        segments_file = tmp_path / "segments" / "062.json"
+        segments_file.parent.mkdir()
+        segments_file.write_text(json.dumps(L_BOX_ONLY))
+        return OutlinedPage(
+            22,
+            "062",
+            srce_file,
+            override_files,
+            segments_file,
+            get_before_file(tmp_path / "work", 22, "062"),
+        )
+
+    @pytest.fixture
+    def bounds_command(self, monkeypatch: pytest.MonkeyPatch, page: OutlinedPage) -> list[Step]:
+        """Stand in for the panel bounds command: make the segments from the outlines."""
+        ran: list[Step] = []
+
+        def make_segments(step: Step) -> int:
+            ran.append(step)
+            outlines = json.loads(page.outlines_file.read_text())
+            segments = {
+                "size": list(PAGE_SIZE),
+                "panels": [get_outline_box(outline) for outline in outlines],
+                "outlines": outlines,
+            }
+            page.segments_file.write_text(json.dumps(segments))
+            return 0
+
+        monkeypatch.setattr(outline_module, "run_command", make_segments)
+        return ran
+
+    @staticmethod
+    def _trace(page: OutlinedPage, *, panels: int = 2, dry_run: bool = False) -> int:
+        work_dir = page.before_file.parent.parent
+        return outline_module._trace(  # noqa: SLF001
+            page, work_dir, panels=panels, image_file=None, force=False, dry_run=dry_run
+        )
+
+    def test_it_writes_the_outlines_and_makes_the_segments_again(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._trace(page) == 0
+
+        assert len(json.loads(page.outlines_file.read_text())) == 2
+        assert [step.name for step in bounds_command] == ["panels"]
+        argv = bounds_command[0].argv
+        assert argv[argv.index("--fanta-page") + 1] == "62"
+        assert argv[-1] == "--force"
+        out = capsys.readouterr().out
+        assert "1 -> 2 panels: 1>1 new>2. New: 2." in out
+        assert "just show-panel-bounds 22 062" in out
+        assert "just outline-page 22 62 --follow-through" in out
+
+    def test_it_keeps_the_segments_as_they_were(
+        self, page: OutlinedPage, bounds_command: list[Step]
+    ) -> None:
+        self._trace(page)
+
+        assert bounds_command
+        assert json.loads(page.before_file.read_text()) == L_BOX_ONLY
+
+    def test_a_dry_run_says_what_would_change_and_writes_nothing(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._trace(page, dry_run=True) == 0
+
+        assert not page.outlines_file.exists()
+        assert not page.before_file.exists()
+        assert json.loads(page.segments_file.read_text()) == L_BOX_ONLY
+        assert bounds_command == []
+        out = capsys.readouterr().out
+        assert "Dry run: nothing was written." in out
+        assert "1 -> 2 panels: 1>1 new>2. New: 2." in out
+
+    def test_a_page_with_a_bounds_override_is_not_touched(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        page.bounds_file.write_bytes(b"a jpg")
+
+        assert self._trace(page) == 1
+
+        assert not page.outlines_file.exists()
+        assert not page.before_file.exists()
+        assert bounds_command == []
+        assert "cannot have that and outlines" in capsys.readouterr().out
+
+    def test_a_trace_with_the_wrong_number_of_panels_stops_there(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._trace(page, panels=3) == 1
+
+        assert not page.outlines_file.exists()
+        assert bounds_command == []
+        assert json.loads(page.segments_file.read_text()) == L_BOX_ONLY
+        assert "Found 2 outlines where 3 panels were expected" in capsys.readouterr().out
+
+    def test_segments_that_come_back_without_outlines_are_a_failure(
+        self,
+        page: OutlinedPage,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(outline_module, "run_command", lambda _step: 0)
+
+        assert self._trace(page) == 1
+
+        assert "has no outlines after being made again" in capsys.readouterr().out
+
+    def test_a_failed_bounds_command_is_a_failure(
+        self, page: OutlinedPage, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(outline_module, "run_command", lambda _step: 2)
+
+        assert self._trace(page) == 2

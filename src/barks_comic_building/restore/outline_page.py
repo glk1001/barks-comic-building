@@ -1,0 +1,784 @@
+# ruff: noqa: T201
+"""Give a page panel outlines, and bring what used its old panels into step.
+
+A page whose panels a rectangle cannot hold - a slanted gutter, an L-shaped panel with
+another in its corner - is given outlines (see `trace_panel_outlines`). That changes
+every one of the page's boxes and can change how many panels it has, and half a dozen
+things outside the segments file go on holding what the old segments said. They were
+brought into step by hand, one command at a time across four repositories, and a step
+was easy to forget. This is those commands in their order.
+
+It is two steps, because an outline is a trace and has to be looked at before anything
+is built on it.
+
+**The first step** traces the page, writes its outlines override, makes its segments
+again and says how the panels changed: which only moved, which were renumbered, which
+are new. Nothing but the page's own override and segments is touched. Look at the result
+with `barks-show-panel-bounds`.
+
+**The second step**, `--follow-through`, is run once the outlines are right:
+
+1. the panel tags are moved onto the new boxes, and where panels were renumbered the
+   page's OCR groups and page capture are renumbered with them (`barks-ocr`);
+2. the wiki's index of pages is rebuilt, which stops if a figure names a renumbered panel
+   and says what each should say. Correct them and run again with `--figures-checked`;
+3. the panel segments are synced to the reader;
+4. the page's title is built again, as the built comic is now older than its segments;
+5. the search index is rebuilt, if panels were renumbered;
+6. with `--jev`, the page's panels are put to Jev again, as its scores were measured on
+   crops by box. That is billed, so it is not done unless asked for.
+
+Each is a command that could be typed by hand and is printed before it is run. The two
+that can find something wrong come first and take seconds; the build and the search index
+take minutes. The first that fails stops the rest. Every one is safe to run again, so the
+answer to a failure is to put it right and run `--follow-through` again. Nothing is
+committed anywhere: the last thing printed is what was changed in the repositories that
+are under git.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import typer
+from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE
+from barks_fantagraphics.comic_book import get_page_str
+from barks_fantagraphics.comics_database import ComicsDatabase
+from barks_fantagraphics.comics_helpers import get_title_from_volume_page
+from comic_utils.common_typer_options import LogLevelArg
+from comic_utils.panel_override_files import PanelOverrideFiles
+from comic_utils.panel_segmentation import (
+    RawPanel,
+    find_absorbing_panels,
+    get_outline_box,
+    get_panel_outlines,
+    match_panels,
+)
+from loguru import logger
+
+from barks_comic_building.cli_setup import get_comic_titles, init_logging
+from barks_comic_building.restore.batch_panel_bounds import one_pagers_on_pages
+from barks_comic_building.restore.trace_panel_outlines import (
+    OutlinesNotWrittenError,
+    find_page,
+    write_page_outlines,
+)
+
+APP_LOGGING_NAME = "pout"
+
+PANEL_BOUNDS_WORK_SUBDIR = "panel-bounds"
+BEFORE_SUBDIR = "outline-page"
+
+OCR_REPO = "barks-ocr"
+READER_REPO = "barks-compleat-reader"
+WIKI_REPO = "barks-wiki"
+
+PANEL_TAGS_DIRNAME = "Fantagraphics-restored-panel-tags"
+
+STEP_TAGS = "tags"
+STEP_BUILD = "build"
+STEP_SYNC = "sync"
+STEP_WIKI = "wiki"
+STEP_SEARCH = "search"
+STEP_JEV = "jev"
+SKIPPABLE_STEPS = (STEP_TAGS, STEP_BUILD, STEP_SYNC, STEP_WIKI, STEP_SEARCH)
+
+
+@dataclass(frozen=True, slots=True)
+class PanelChanges:
+    """How a page's panels changed when it was segmented again.
+
+    Attributes:
+        moves: One move per panel, old>new, such as ``1>1 new>2 2>3``. An old panel that
+            is now a piece of a new one moves to ``part of N``, and one that is nowhere
+            on the page moves to ``nothing``.
+        old_count: How many panels the page had.
+        new_count: How many it has.
+        gained: The numbers of the panels the page did not have before.
+        merged: The old panels that are now pieces of a whole panel.
+        lost: The old panels that are nowhere on the page now.
+        has_new_numbers: Whether any panel that is still there has a new number.
+
+    """
+
+    moves: str
+    old_count: int
+    new_count: int
+    gained: tuple[int, ...]
+    merged: tuple[int, ...]
+    lost: tuple[int, ...]
+    has_new_numbers: bool
+
+    @property
+    def is_renumbered(self) -> bool:
+        """Return whether anything that names a panel by number may now name another."""
+        return bool(self.has_new_numbers or self.gained or self.merged or self.lost)
+
+    def describe(self) -> str:
+        """Return the changes in a sentence or two, for a person."""
+        if not self.is_renumbered:
+            return f"All {self.new_count} panels kept their numbers; only their boxes moved."
+
+        parts = [f"{self.old_count} -> {self.new_count} panels: {self.moves}."]
+        if self.gained:
+            parts.append(f"New: {_numbers(self.gained)}.")
+        if self.merged:
+            parts.append(f"Now pieces of a whole panel: old {_numbers(self.merged)}.")
+        if self.lost:
+            parts.append(
+                f"GONE: old {_numbers(self.lost)}. The panel tags will not be moved while a"
+                f" panel is lost: check the outlines."
+            )
+        return " ".join(parts)
+
+
+def _numbers(numbers: Sequence[int]) -> str:
+    return ", ".join(str(number) for number in numbers)
+
+
+def get_panel_changes(
+    old_panels: Sequence[RawPanel], new_panels: Sequence[RawPanel]
+) -> PanelChanges:
+    """Work out how a page's panels changed, by pairing its old boxes with its new ones.
+
+    Paired as `barks-ocr` pairs them to move its panel tags, so what is said here is
+    what will be done there.
+
+    Args:
+        old_panels: The page's boxes as they were, each ``[x, y, w, h]``.
+        new_panels: The page's boxes as they are.
+
+    Returns:
+        The changes.
+
+    """
+    match = match_panels(old_panels, new_panels)
+    merged_into = find_absorbing_panels(old_panels, new_panels, match)
+
+    moves = [
+        f"new>{new}" if old_at is None else f"{old_at + 1}>{new}"
+        for new, old_at in enumerate(match.old_for_new, start=1)
+    ]
+    moves += [
+        f"{old_at + 1}>"
+        + (f"part of {merged_into[old_at] + 1}" if old_at in merged_into else "nothing")
+        for old_at in match.unmatched_old
+    ]
+    return PanelChanges(
+        moves=" ".join(moves),
+        old_count=len(old_panels),
+        new_count=len(new_panels),
+        gained=tuple(new for new, old_at in enumerate(match.old_for_new, 1) if old_at is None),
+        merged=tuple(old_at + 1 for old_at in match.unmatched_old if old_at in merged_into),
+        lost=tuple(old_at + 1 for old_at in match.unmatched_old if old_at not in merged_into),
+        has_new_numbers=any(
+            old_at is not None and old_at != new_at
+            for new_at, old_at in enumerate(match.old_for_new)
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Repos:
+    """Where this repository and the three beside it are."""
+
+    own: Path
+    ocr: Path
+    reader: Path
+    wiki: Path
+
+    @classmethod
+    def beside(cls, own: Path) -> "Repos":
+        """Return the repositories as siblings of this one, which is how they are kept."""
+        parent = own.parent
+        return cls(own, parent / OCR_REPO, parent / READER_REPO, parent / WIKI_REPO)
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One command of the follow-through.
+
+    Attributes:
+        name: The step's short name, as `--skip` takes it.
+        what: What the step is for, in a line.
+        argv: The command.
+        cwd: The directory to run it in.
+        skipped_because: Why the step is not to be run, or empty if it is.
+        preview_argv: A command that only reports what `argv` would do, for a dry run to
+            run in its place; empty if the step has none.
+
+    """
+
+    name: str
+    what: str
+    argv: tuple[str, ...]
+    cwd: Path
+    skipped_because: str = ""
+    preview_argv: tuple[str, ...] = ()
+
+    @property
+    def command(self) -> str:
+        """Return the command as it could be typed, from the step's directory."""
+        return " ".join(f'"{arg}"' if " " in arg else arg for arg in self.argv)
+
+
+def _uv_run(project: Path, *args: str) -> tuple[str, ...]:
+    return ("uv", "run", "--project", str(project), *args)
+
+
+def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinct.
+    volume: int,
+    page_str: str,
+    title: str,
+    repos: Repos,
+    *,
+    is_renumbered: bool | None,
+    jev: bool = False,
+    search_index: bool = False,
+    figures_checked: bool = False,
+    skip: frozenset[str] = frozenset(),
+) -> list[Step]:
+    """List the commands that bring everything into step with a page's new panels.
+
+    Args:
+        volume: The Fantagraphics volume.
+        page_str: The page's number in the volume, zero-padded.
+        title: The title that owns the page, or empty if none does.
+        repos: Where the repositories are.
+        is_renumbered: Whether the page's panels were renumbered, or None if that is not
+            known because the page was not given its outlines by this command.
+        jev: Whether to put the page's panels to Jev again. It is billed.
+        search_index: Rebuild the search index whether or not panels were renumbered.
+        figures_checked: The wiki's figures that named a renumbered panel have been
+            corrected, so its index is to be rebuilt without stopping for them.
+        skip: The names of steps to leave out.
+
+    Returns:
+        The steps in the order to run them: the quick ones that can stop the rest come
+        before the slow ones. A step that is not to be run is still listed, with why.
+
+    """
+    page = str(int(page_str))
+    no_title = "" if title else "no title owns this page"
+    not_asked = "it is billed: add --jev to run it"
+
+    if search_index or is_renumbered:
+        no_search = ""
+    elif is_renumbered is None:
+        no_search = (
+            "not known whether panels were renumbered, as this command did not make the"
+            " page's outlines: add --search-index to run it"
+        )
+    else:
+        no_search = "no panel was renumbered"
+
+    rebox = _uv_run(
+        repos.ocr, "barks-ocr-panel-tags", "rebox", "--volume", str(volume), "--page", page
+    )
+    steps = [
+        Step(
+            STEP_TAGS,
+            "move the panel tags onto the new boxes, and renumber the page's OCR groups"
+            " and page capture if its panels were renumbered",
+            (*rebox, "--write", "--renumber"),
+            repos.ocr,
+            # Without --write it reports what it would move and renumber, and writes nothing.
+            preview_argv=rebox,
+        ),
+        Step(
+            STEP_WIKI,
+            "rebuild the wiki's index of pages (it stops if a figure names a renumbered panel)",
+            _uv_run(
+                repos.reader,
+                "python",
+                "scripts/history_index.py",
+                *(("--renumbered-ok",) if figures_checked else ()),
+            ),
+            repos.wiki,
+        ),
+        Step(
+            STEP_SYNC,
+            "sync the panel segments to the reader",
+            _uv_run(
+                repos.reader,
+                "python",
+                "scripts/fantagraphics-rsync-panel-segments-to-reader.py",
+            ),
+            repos.reader,
+        ),
+        Step(
+            STEP_BUILD,
+            "build the title again: the built comic is older than its new segments",
+            _uv_run(repos.own, "barks-build", "--log-level", "INFO", "--title", title),
+            repos.own,
+            no_title,
+        ),
+        Step(
+            STEP_SEARCH,
+            "rebuild the search index, which holds each group's panel number",
+            ("just", "create-index"),
+            repos.ocr,
+            no_search,
+        ),
+        Step(
+            STEP_JEV,
+            "ask Jev the silhouette question again about this page's panels",
+            _uv_run(
+                repos.ocr,
+                "barks-ocr-panel-tags",
+                "jev",
+                "--title",
+                title,
+                "--page",
+                page,
+                "--force",
+            ),
+            repos.ocr,
+            no_title or ("" if jev else not_asked),
+        ),
+        Step(
+            STEP_JEV,
+            "ask Jev again which things this page's panels show",
+            _uv_run(
+                repos.ocr,
+                "barks-ocr-panel-things",
+                "jev",
+                "--title",
+                title,
+                "--page",
+                page,
+                "--force",
+            ),
+            repos.ocr,
+            no_title or ("" if jev else not_asked),
+        ),
+    ]
+
+    return [
+        _skipped(step, "left out with --skip")
+        if step.name in skip
+        else _skipped(step, f'there is no "{step.cwd}"')
+        if not step.skipped_because and not step.cwd.is_dir()
+        else step
+        for step in steps
+    ]
+
+
+def _skipped(step: Step, because: str) -> Step:
+    return replace(step, skipped_because=because)
+
+
+Runner = Callable[[Step], int]
+
+
+def run_command(step: Step) -> int:
+    """Run a step's command in its directory and return its exit code.
+
+    The command is another project's, run with `uv run --project`. This project's own
+    virtual environment is taken out of its way, or uv warns that the two disagree.
+    """
+    # What has been printed so far goes out first, or a pipe shows it after the command's.
+    sys.stdout.flush()
+    env = {name: value for name, value in os.environ.items() if name != "VIRTUAL_ENV"}
+    return subprocess.run(step.argv, cwd=step.cwd, env=env, check=False).returncode  # noqa: S603
+
+
+def run_steps(steps: Sequence[Step], runner: Runner, *, dry_run: bool) -> int:
+    """Run the steps in order, stopping at the first that fails.
+
+    Args:
+        steps: The steps.
+        runner: What runs a step's command and returns its exit code.
+        dry_run: Print each command and run none, but for a step's reporting form.
+
+    Returns:
+        0 if every step that was to run succeeded, else the failing step's exit code.
+
+    """
+    for at, step in enumerate(steps):
+        print(f"\n== {step.name}: {step.what}")
+        print(f"   in {step.cwd}")
+        print(f"   {step.command}")
+        if step.skipped_because:
+            print(f"   NOT RUN: {step.skipped_because}.")
+            continue
+        if dry_run:
+            if step.preview_argv:
+                # The step has a form that only reports: what it says is worth having.
+                print("   dry run: not run. What it would do:")
+                runner(replace(step, argv=step.preview_argv))
+            else:
+                print("   dry run: not run.")
+            continue
+
+        code = runner(step)
+        if code != 0:
+            print(f"\nFAILED: {step.name} gave exit code {code}. Not run after it:")
+            for later in steps[at + 1 :]:
+                if not later.skipped_because:
+                    print(f"   {later.name}: {later.what}")
+            print("Put it right and run --follow-through again: every step is safe to repeat.")
+            return code
+
+    return 0
+
+
+def get_before_file(work_dir: Path, volume: int, page_str: str) -> Path:
+    """Return where a page's segments are kept as they were before it had outlines."""
+    return work_dir / BEFORE_SUBDIR / f"{volume:02d}-{page_str}.before.json"
+
+
+def _read_segments(segments_file: Path) -> dict[str, Any] | None:
+    return json.loads(segments_file.read_text()) if segments_file.is_file() else None
+
+
+def _has_outlines(segments: dict[str, Any] | None) -> bool:
+    return segments is not None and any(o is not None for o in get_panel_outlines(segments))
+
+
+def keep_before_copy(segments_file: Path, before_file: Path) -> dict[str, Any] | None:
+    """Keep a copy of a page's segments as they are before it is given outlines.
+
+    The copy is what says, afterwards, how the panels changed. It is made once: tracing
+    a page a second time, to correct its outlines, must not replace the true "before"
+    with segments that already have outlines.
+
+    Args:
+        segments_file: The page's panel segments file.
+        before_file: Where the copy is kept.
+
+    Returns:
+        The segments as they were before the page had outlines, or None if that is not
+        known: the page already has outlines and no copy was ever kept.
+
+    """
+    segments = _read_segments(segments_file)
+    if segments is not None and not _has_outlines(segments):
+        before_file.parent.mkdir(parents=True, exist_ok=True)
+        before_file.write_text(json.dumps(segments))
+        return segments
+
+    return _read_segments(before_file)
+
+
+def _git_changes(repo: Path) -> list[str]:
+    """Return a git repository's uncommitted changes, one line each; empty if none."""
+    if not (repo / ".git").exists():
+        return []
+    status = subprocess.run(  # noqa: S603
+        ["git", "-C", str(repo), "status", "--short"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return [line for line in status.stdout.splitlines() if line.strip()]
+
+
+def _print_uncommitted(comics_database: ComicsDatabase, volume: int) -> None:
+    """Say what is changed and not committed in the data repositories under git."""
+    data_repos = {
+        "panel tags": comics_database.get_fantagraphics_panel_segments_root_dir().parent
+        / PANEL_TAGS_DIRNAME,
+        "OCR prelim": Path(
+            comics_database.get_fantagraphics_restored_ocr_prelim_volume_dir(volume)
+        ).parent,
+    }
+    print("\nNothing was committed. Changed and not committed:")
+    for name, repo in data_repos.items():
+        changes = _git_changes(repo)
+        print(f'  {name}, "{repo}": {len(changes) or "nothing"}')
+        for line in changes:
+            print(f"    {line}")
+
+
+@dataclass(frozen=True, slots=True)
+class OutlinedPage:
+    """A page to give outlines to, and where its files are."""
+
+    volume: int
+    page_str: str
+    srce_file: Path
+    override_files: PanelOverrideFiles
+    segments_file: Path
+    before_file: Path
+
+    @property
+    def outlines_file(self) -> Path:
+        """The page's outlines override."""
+        return self.override_files.outlines_file
+
+    @property
+    def bounds_file(self) -> Path:
+        """The page's bounds override, which it may not have as well as outlines."""
+        return self.override_files.bounds_file
+
+
+def _find_outlined_page(
+    comics_database: ComicsDatabase, titles: list[str], volume: int, page_str: str, work_dir: Path
+) -> OutlinedPage:
+    srce_file, override_files = find_page(comics_database, titles, volume, page_str)
+    segments_dir = Path(comics_database.get_fantagraphics_panel_segments_volume_dir(volume))
+    return OutlinedPage(
+        volume,
+        page_str,
+        srce_file,
+        override_files,
+        segments_dir / f"{page_str}.json",
+        get_before_file(work_dir, volume, page_str),
+    )
+
+
+def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
+    page: OutlinedPage,
+    work_dir: Path,
+    *,
+    panels: int,
+    image_file: Path | None,
+    force: bool,
+    dry_run: bool,
+) -> int:
+    """Do the first step: trace the page, make its segments again, say what changed."""
+    if page.bounds_file.is_file():
+        print(
+            f'The page has a bounds override, "{page.bounds_file}". A page cannot have that'
+            f" and outlines: move it out of the directory first, and delete it once the"
+            f" outlines have been looked at."
+        )
+        return 1
+
+    before = (
+        _read_segments(page.segments_file)
+        if dry_run
+        else keep_before_copy(page.segments_file, page.before_file)
+    )
+    try:
+        outlines = write_page_outlines(
+            page.srce_file,
+            page.override_files,
+            expected_panels=panels,
+            image_file=image_file,
+            force=force,
+            dry_run=dry_run,
+        )
+    except OutlinesNotWrittenError as e:
+        print(str(e))
+        return 1
+
+    if dry_run:
+        # As traced: the segments are not made, so their order override is not applied.
+        new_panels: list[RawPanel] = [get_outline_box(outline) for outline in outlines]
+        print("\nDry run: nothing was written. As traced:")
+    else:
+        step = Step(
+            "panels",
+            "make the page's segments again from its outlines",
+            _uv_run(
+                _own_repo(),
+                "barks-batch-panel-bounds",
+                "--work-dir",
+                str(work_dir / PANEL_BOUNDS_WORK_SUBDIR),
+                "--volume",
+                str(page.volume),
+                "--fanta-page",
+                str(int(page.page_str)),
+                "--force",
+            ),
+            _own_repo(),
+        )
+        code = run_steps([step], run_command, dry_run=False)
+        if code != 0:
+            return code
+        segments = _read_segments(page.segments_file)
+        if not _has_outlines(segments):
+            print(f'\n"{page.segments_file}" has no outlines after being made again.')
+            return 1
+        assert segments is not None
+        new_panels = segments["panels"]
+        print(f'\nWrote "{page.outlines_file}" and "{page.segments_file}".')
+
+    if before is None:
+        print("How the panels changed is not known: there were no segments before.")
+    else:
+        print(get_panel_changes(before["panels"], new_panels).describe())
+
+    volume, number = page.volume, int(page.page_str)
+    print(
+        f"\nLook at the outlines before anything is built on them:\n"
+        f"  just show-panel-bounds {volume} {page.page_str}\n"
+        f"Then bring everything else into step:\n"
+        f"  just outline-page {volume} {number} --follow-through --dry-run   # what it will do\n"
+        f"  just outline-page {volume} {number} --follow-through"
+    )
+    return 0
+
+
+def _own_repo() -> Path:
+    """Return this repository's root: src/barks_comic_building/restore/ is three below it."""
+    return Path(__file__).resolve().parents[3]
+
+
+def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
+    comics_database: ComicsDatabase,
+    page: OutlinedPage,
+    *,
+    jev: bool,
+    search_index: bool,
+    figures_checked: bool,
+    skip: frozenset[str],
+    dry_run: bool,
+) -> int:
+    """Do the second step: bring everything that used the page's old panels into step."""
+    segments = _read_segments(page.segments_file)
+    if not _has_outlines(segments):
+        print(
+            f'"{page.segments_file}" has no outlines. Give the page outlines first:'
+            f" run this without --follow-through, with --panels."
+        )
+        return 1
+    assert segments is not None
+    if page.outlines_file.is_file() and (
+        page.outlines_file.stat().st_mtime > page.segments_file.stat().st_mtime
+    ):
+        print(
+            f'"{page.outlines_file}" is newer than "{page.segments_file}": make the'
+            f" segments again first, with just panels {page.volume} -p"
+            f" {int(page.page_str)} --force."
+        )
+        return 1
+
+    before = _read_segments(page.before_file)
+    changes = None if before is None else get_panel_changes(before["panels"], segments["panels"])
+    if changes is None:
+        print("How the panels changed is not known: this command did not make the outlines.")
+    else:
+        print(changes.describe())
+        if changes.lost:
+            print(
+                "Nothing was run: a panel the page had is nowhere on it now, and its tags,"
+                " lettering and notes have nowhere to go. Correct the outlines first."
+            )
+            return 1
+
+    title, _comic_page = get_title_from_volume_page(comics_database, page.volume, page.page_str)
+    steps = get_follow_through_steps(
+        page.volume,
+        page.page_str,
+        title,
+        Repos.beside(_own_repo()),
+        is_renumbered=None if changes is None else changes.is_renumbered,
+        jev=jev,
+        search_index=search_index,
+        figures_checked=figures_checked,
+        skip=skip,
+    )
+    code = run_steps(steps, run_command, dry_run=dry_run)
+    if code == 0 and not dry_run:
+        _print_uncommitted(comics_database, page.volume)
+    return code
+
+
+app = typer.Typer()
+
+
+@app.command(help="Give a page panel outlines, then bring what used its old panels into step")
+def main(  # noqa: PLR0913
+    work_dir: Path = typer.Option(  # noqa: B008
+        ..., help="The restore work directory, as the justfile gives it."
+    ),
+    volume: int = typer.Option(..., "--volume", "-v", help="Fanta volume."),
+    fanta_page: int = typer.Option(..., "--fanta-page", "-p", help="Fanta volume page.", min=1),
+    panels: int | None = typer.Option(
+        None,
+        "--panels",
+        "-n",
+        min=1,
+        help="First step: how many panels the page has. A trace that finds another"
+        " number is not written.",
+    ),
+    image_file: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--image",
+        help="First step: a copy of the page to trace in its place, the same size, with a"
+        " gutter painted back where a drawing crosses it.",
+    ),
+    force: bool = typer.Option(
+        default=False, help="First step: replace an outlines override that is already there."
+    ),
+    follow_through: bool = typer.Option(
+        default=False,
+        help="Second step: bring the panel tags, OCR, built comic, reader and wiki into step.",
+    ),
+    jev: bool = typer.Option(
+        default=False, help="Second step: also ask Jev again about the page. It is billed."
+    ),
+    search_index: bool = typer.Option(
+        default=False,
+        help="Second step: rebuild the search index even if no panel is known to have"
+        " been renumbered.",
+    ),
+    figures_checked: bool = typer.Option(
+        default=False,
+        help="Second step: the wiki's figures that named a renumbered panel have been"
+        " corrected, so rebuild its index without stopping for them.",
+    ),
+    skip_str: str = typer.Option(
+        "",
+        "--skip",
+        help="Second step: steps to leave out, e.g. build,search. Of: "
+        + ", ".join(SKIPPABLE_STEPS)
+        + ".",
+    ),
+    dry_run: bool = typer.Option(
+        default=False, help="Say what would be done, and write and run nothing."
+    ),
+    log_level_str: LogLevelArg = "INFO",
+) -> None:
+    init_logging(APP_LOGGING_NAME, "barks-cmds.log", log_level_str)
+
+    skip = frozenset(name.strip() for name in skip_str.split(",") if name.strip())
+    if unknown := sorted(skip - set(SKIPPABLE_STEPS)):
+        msg = f"--skip takes {', '.join(SKIPPABLE_STEPS)}, not {', '.join(unknown)}."
+        raise typer.BadParameter(msg)
+    if not follow_through and panels is None:
+        msg = "Give --panels N to trace the page, or --follow-through once it has outlines."
+        raise typer.BadParameter(msg)
+    if follow_through and (panels is not None or image_file is not None or force):
+        msg = "--panels, --image and --force belong to the first step, not --follow-through."
+        raise typer.BadParameter(msg)
+
+    page_str = get_page_str(fanta_page)
+    comics_database, titles = get_comic_titles(str(volume), "")
+    titles += [ENUM_TO_STR_TITLE[title] for title in one_pagers_on_pages([volume], {page_str})]
+    page = _find_outlined_page(comics_database, titles, volume, page_str, work_dir)
+    logger.debug(f"Page: {page}.")
+
+    if follow_through:
+        code = _follow_through(
+            comics_database,
+            page,
+            jev=jev,
+            search_index=search_index,
+            figures_checked=figures_checked,
+            skip=skip,
+            dry_run=dry_run,
+        )
+    else:
+        assert panels is not None
+        code = _trace(
+            page,
+            work_dir,
+            panels=panels,
+            image_file=image_file,
+            force=force,
+            dry_run=dry_run,
+        )
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    app()

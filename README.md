@@ -181,15 +181,54 @@ gutter and joins two panels, paint the gutter back on a copy of the page and tra
 `--image`.
 
 Giving a page outlines changes every one of its boxes, and can change how many panels it has.
-Two things outside this project keep what the segments said and have to be brought into step:
+Half a dozen things outside its segments file go on holding what the old segments said, in four
+repositories. **`just outline-page` is the whole job in two steps**, and is what to use in place
+of the three commands above:
+
+```bash
+just outline-page 21 24 --panels 7 --dry-run        # trace, and say how the panels would change
+just outline-page 21 24 --panels 7                  # write the outlines, make the segments again
+just show-panel-bounds 21 024                       # look
+just outline-page 21 24 --follow-through --dry-run  # what the second step will run
+just outline-page 21 24 --follow-through
+```
+
+The first step touches nothing but the page's own override and segments, and says how the panels
+changed: `6 -> 7 panels: 1>1 2>2 3>3 4>4 5>5 new>6 6>7. New: 6.` It takes `--image` and `--force`
+as `trace-outlines` does, and stops before writing anything if the page still has an `NNN.jpg`.
+It keeps the segments as they were under the restore work directory, in `outline-page/`, which
+is how the second step knows whether panels were renumbered.
+
+The second step runs these in order, printing each command first and stopping at the first that
+fails. Every one is safe to run again.
+
+| Step | What it does | Where |
+|---|---|---|
+| `tags` | moves the panel tags onto the new boxes; where panels were renumbered, renumbers the page's OCR groups and page capture | `barks-ocr` |
+| `wiki` | rebuilds the wiki's index of pages; it stops if a figure names a renumbered panel and says what each should say | `barks-wiki` |
+| `sync` | syncs the panel segments to the reader | `barks-compleat-reader` |
+| `build` | builds the page's title again, as the built comic is older than its new segments | here |
+| `search` | rebuilds the search index, only if panels were renumbered (`--search-index` to insist) | `barks-ocr` |
+| `jev` | asks Jev again about the page's panels, whose scores were measured on crops by box. **Billed, so only with `--jev`** | `barks-ocr` |
+
+The two steps that can find something wrong come first and take seconds; the build and the
+search index take minutes. When the wiki step stops, correct the lines it lists and run the
+second step again with `--figures-checked`.
+
+`--skip build,search` leaves steps out. Nothing is committed: the last thing printed is what
+changed in the panel-tags and OCR repositories. Two things are left for a person. A note in a
+page capture that may be about a *new* panel is listed and not changed, as only its words say
+which panel it means. And a page with a panel that is really gone is not moved at all.
+
+What the steps are keeping in step:
 
 - **The panel tags** (`Fantagraphics-restored-panel-tags`, written by `barks-ocr`) keep each
-  panel's box, and `barks-ocr` will not load a page whose boxes differ from its segments. From
-  `barks-ocr`, `uv run barks-ocr-panel-tags rebox --volume 9` reports what moved and
-  `--write` moves the rows. A page that gained a panel, or had a split panel made whole, also
-  needs `--renumber`. Only a page with a panel that is really gone is left for a hand edit.
-- **The OCR groups and page capture** name panels by number. They only need changing if the
-  panels were renumbered.
+  panel's box, and `barks-ocr` will not load a page whose boxes differ from its segments.
+  `barks-ocr-panel-tags rebox` reports what moved, `--write` moves the rows, and a page that
+  gained a panel or had a split panel made whole also needs `--renumber`.
+- **The OCR groups and page capture** name panels by number. `rebox --renumber` renumbers them
+  in the same step, because the tags' rows are what still hold the old boxes.
+- **The scores in the panel tags** were measured on the old crops. Nothing marks them stale.
 
 **A one-pager's overrides go in its own volume, under its own page number** — never under its
 "All One-Pagers" page number, even when the collection is the only place it was restored. Volume

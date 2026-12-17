@@ -29,6 +29,7 @@ from barks_comic_building.restore.trace_panel_outlines import (
     OutlinesNotWrittenError,
     find_page,
     format_outlines,
+    get_traced_image_file,
     trace_panel_outlines,
     write_page_outlines,
 )
@@ -279,6 +280,78 @@ class TestWritePageOutlines:
 
         assert len(traced) == 1
         assert "copy" not in traced[0]
+
+    def test_a_painted_copy_is_kept_beside_the_outlines(self, tmp_path: Path, page: Page) -> None:
+        painted = tmp_path / "painted.jpg"
+        draw_page(LEFT_OF_THE_SLANT, RIGHT_OF_THE_SLANT).save(painted)
+
+        write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=painted
+        )
+
+        kept = get_traced_image_file(page.override_files)
+        assert kept == page.override_files.bounded_dir / "062-outlines-traced.png"
+        with Image.open(kept) as image:
+            assert (image.format, image.size) == ("PNG", PAGE_SIZE)
+
+    def test_the_kept_copy_is_traced_when_the_page_is_traced_again(
+        self, tmp_path: Path, page: Page, traced: list[str]
+    ) -> None:
+        # The page itself is an L and a panel in its corner; only the copy has the slant.
+        painted = tmp_path / "painted.png"
+        draw_page(LEFT_OF_THE_SLANT, RIGHT_OF_THE_SLANT).save(painted)
+        first = write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=painted
+        )
+        painted.unlink()
+
+        again = write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, force=True
+        )
+
+        assert again == first
+        assert "on the copy kept from its last trace" in traced[-1]
+
+    def test_a_new_painted_copy_replaces_the_kept_one(self, tmp_path: Path, page: Page) -> None:
+        first, second = tmp_path / "first.png", tmp_path / "second.png"
+        draw_page(LEFT_OF_THE_SLANT, RIGHT_OF_THE_SLANT).save(first)
+        draw_page(L_SHAPE, IN_THE_CORNER).save(second)
+        write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=first
+        )
+
+        write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=second, force=True
+        )
+
+        kept = get_traced_image_file(page.override_files)
+        assert is_near(trace_panel_outlines(Image.open(kept))[0], L_SHAPE)
+
+    def test_a_page_traced_as_it_is_keeps_no_copy(self, page: Page) -> None:
+        write_page_outlines(page.srce_file, page.override_files, expected_panels=2)
+
+        assert not get_traced_image_file(page.override_files).exists()
+
+    def test_nothing_is_kept_when_nothing_is_written(self, tmp_path: Path, page: Page) -> None:
+        painted = tmp_path / "painted.png"
+        draw_page(LEFT_OF_THE_SLANT, RIGHT_OF_THE_SLANT).save(painted)
+
+        write_page_outlines(
+            page.srce_file, page.override_files, expected_panels=2, image_file=painted, dry_run=True
+        )
+        with pytest.raises(OutlinesNotWrittenError, match="Found 2 outlines"):
+            write_page_outlines(
+                page.srce_file, page.override_files, expected_panels=3, image_file=painted
+            )
+
+        assert not get_traced_image_file(page.override_files).exists()
+
+    def test_a_kept_copy_of_another_size_is_refused(self, page: Page) -> None:
+        # The page was restored again at another size: its copy no longer fits it.
+        Image.new("RGB", (200, 300), "white").save(get_traced_image_file(page.override_files))
+
+        with pytest.raises(OutlinesNotWrittenError, match="200x300 and the page is 400x600"):
+            write_page_outlines(page.srce_file, page.override_files, expected_panels=2)
 
     def test_a_painted_copy_of_another_size_is_refused(self, tmp_path: Path, page: Page) -> None:
         painted = tmp_path / "painted.png"

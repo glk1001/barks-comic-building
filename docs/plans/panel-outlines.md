@@ -388,6 +388,17 @@ any page, and volume 31 has no panel tags. That looks like volumes never reviewe
 If so, their irregular pages with curved panels or crossed gutters are among their E and F
 rows, with nothing to tell them from trace failures.
 
+## Painted copies
+
+A page whose trace needs help is traced on a painted copy, and from the fourth and fifth
+pages done (1/105, a shark's snout across the gutter round an inset; 1/116, a title panel
+with no border) it was plain there would be many. The copy was thrown away after the trace,
+which left no record of how a page's outlines were got and no way to get them again but to
+paint it again. It is now kept beside the outlines as `NNN-outlines-traced.png`
+(`get_traced_image_file`), written by the trace and used by it without being asked for.
+`barks-check-build` knows the name. It is a png because a lossy copy need not trace to the
+same outlines.
+
 ## To decide
 
 1. Is stage 3 the finish line, or are the consumers (stage 5) wanted too? Recommended: stop at

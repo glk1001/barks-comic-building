@@ -180,6 +180,20 @@ without `--force`, because the file may have been corrected by hand. Where a dra
 gutter and joins two panels, paint the gutter back on a copy of the page and trace that with
 `--image`.
 
+**Painting a copy.** Two things a trace cannot get past, and what to paint on a copy of the
+restored page (same size, saved anywhere outside `bounded/`) to get it past them:
+
+- *A drawing crosses a gutter and joins two panels* (the trace finds too few). Paint the
+  gutter back in the paper's colour where it is crossed.
+- *A panel has no border* (the trace wanders round its artwork, and may find too many). Draw
+  a frame round it, clear of the panels beside it.
+
+The copy is kept: when the outlines are written it is saved beside them as
+`NNN-outlines-traced.png`, as it is the only record of how they were got. Tracing the page
+again, with `--force` and no `--image`, uses the kept copy without being told, and a new
+`--image` replaces it. Do **not** file a painted copy as `NNN.jpg`: that is a bounds override,
+which gives boxes only and which a page cannot have as well as outlines.
+
 Giving a page outlines changes every one of its boxes, and can change how many panels it has.
 Half a dozen things outside its segments file go on holding what the old segments said, in four
 repositories. **`just outline-page` is the whole job in two steps**, and is what to use in place
@@ -290,7 +304,8 @@ what is left to decide.
 
 `barks-check-build` reports an override that nothing reads, and one that looks like another page
 of its volume instead of its own. It also reports an outlines file that is not a list of
-outlines, and one with an `NNN.jpg` of the same page beside it.
+outlines, one with an `NNN.jpg` of the same page beside it, and a kept painted copy whose page
+has no outlines.
 
 ### Upscayled fixes and additions
 

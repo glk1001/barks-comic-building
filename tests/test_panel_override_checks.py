@@ -136,6 +136,24 @@ class TestOutlinesThatStopAPageBeingBounded:
     def test_any_other_override_beside_it_is_fine(self, tmp_path: Path, name: str) -> None:
         assert find_bad_outlines([tmp_path / name, self._outlines(tmp_path)]) == []
 
+    def test_the_copy_the_outlines_were_traced_on_is_fine_beside_them(self, tmp_path: Path) -> None:
+        copy = tmp_path / "042-outlines-traced.png"
+
+        assert find_bad_outlines([self._outlines(tmp_path), copy]) == []
+        assert get_override_page(copy) == "042"
+
+    def test_a_traced_copy_with_no_outlines_is_found(self, tmp_path: Path) -> None:
+        copy = tmp_path / "042-outlines-traced.png"
+
+        # Another page's outlines are not this page's.
+        other_page = tmp_path / "043-outlines.json"
+        other_page.write_text("[[[0, 0], [9, 0], [9, 9]]]")
+
+        [finding] = find_bad_outlines([copy, other_page])
+
+        assert finding.file == copy
+        assert "the page has no outlines" in finding.fault
+
     def test_only_outlines_are_read(self, tmp_path: Path) -> None:
         order = tmp_path / "042-panel-order.json"
         order.write_text("not outlines, and not this check's to read")

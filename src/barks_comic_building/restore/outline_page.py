@@ -718,7 +718,8 @@ def main(  # noqa: PLR0913
         None,
         "--image",
         help="First step: a copy of the page to trace in its place, the same size, with a"
-        " gutter painted back where a drawing crosses it.",
+        " gutter painted back where a drawing crosses it. It is kept beside the outlines"
+        " and used again without being given.",
     ),
     force: bool = typer.Option(
         default=False, help="First step: replace an outlines override that is already there."

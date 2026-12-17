@@ -9,6 +9,9 @@ panel the size of the page because its override was a drawing of `Art Appreciati
 An outlines override has two more ways to be wrong, and both stop its page being bounded
 at all, which is not noticed until somebody next bounds it: it can be something other
 than a list of outlines, and it can sit beside a bounds override of the same page.
+
+The painted copy a page's outlines were traced on is kept beside them. It is read only
+when the page is traced again, so one with no outlines beside it is kept for nothing.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from barks_comic_building.restore.image_checks import (
     get_check_thumbnail,
     get_thumbnail_correlation,
 )
+from barks_comic_building.restore.trace_panel_outlines import TRACED_IMAGE_ENDING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -49,6 +53,7 @@ _OVERRIDE_NAME = re.compile(
             OVERALL_BOUNDS_ONLY_SUFFIX + JPG_FILE_EXT,
             PANEL_ORDER_SUFFIX + JSON_FILE_EXT,
             OUTLINES_SUFFIX + JSON_FILE_EXT,
+            TRACED_IMAGE_ENDING,
         )
     )
     + ")"
@@ -101,8 +106,8 @@ def find_unread_overrides(
                     file,
                     "is not named as any panel override is",
                     f'Name it "NNN{JPG_FILE_EXT}", "NNN{OVERALL_BOUNDS_ONLY_SUFFIX}{JPG_FILE_EXT}",'
-                    f' "NNN{PANEL_ORDER_SUFFIX}{JSON_FILE_EXT}"'
-                    f' or "NNN{OUTLINES_SUFFIX}{JSON_FILE_EXT}".',
+                    f' "NNN{PANEL_ORDER_SUFFIX}{JSON_FILE_EXT}",'
+                    f' "NNN{OUTLINES_SUFFIX}{JSON_FILE_EXT}" or "NNN{TRACED_IMAGE_ENDING}".',
                 )
             )
             continue
@@ -138,8 +143,9 @@ def find_bad_outlines(files: list[Path]) -> list[OverrideFinding]:
         files: The contents of a volume's `bounded/` directory.
 
     Returns:
-        A finding for each outlines override that is not a list of outlines, and for each
-        that has a bounds override of the same page beside it, in the order given.
+        A finding for each outlines override that is not a list of outlines, for each
+        that has a bounds override of the same page beside it, and for each painted
+        copy that has no outlines beside it, in the order given.
 
     """
     outlines_ending = OUTLINES_SUFFIX + JSON_FILE_EXT
@@ -148,6 +154,18 @@ def find_bad_outlines(files: list[Path]) -> list[OverrideFinding]:
     findings: list[OverrideFinding] = []
     for file in files:
         page = get_override_page(file)
+        if page is not None and file.name.endswith(TRACED_IMAGE_ENDING):
+            if page + outlines_ending not in names:
+                findings.append(
+                    OverrideFinding(
+                        file,
+                        "is the copy a page's outlines were traced on, and the page has"
+                        " no outlines",
+                        "Trace the page with barks-outline-page, which uses it, or move"
+                        " it out of the directory.",
+                    )
+                )
+            continue
         if page is None or not file.name.endswith(outlines_ending):
             continue
 

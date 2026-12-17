@@ -10,6 +10,12 @@ a drawing that crosses a gutter gives the right number of wrong outlines often e
 the file is written once, checked with `barks-show-panel-bounds`, and read from then on:
 bounding the page again uses what was checked, not a fresh trace.
 
+A page whose trace needs help is traced on a painted copy of it, given with `--image`:
+the page with a gutter painted back where a drawing crosses it, or a frame drawn round a
+panel that has none. That copy is the only record of how the outlines were got, and the
+only way to get them again, so it is kept beside them as `NNN-outlines-traced.png` and
+used without being asked for whenever the page is traced again.
+
 The trace is the first step of Kumiko's own: the outer contour of everything the page's
 edges enclose. Kumiko goes on to reduce those contours to rectangles, and this does not.
 """
@@ -24,6 +30,7 @@ from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE
 from barks_fantagraphics.comic_book import get_page_str
 from barks_fantagraphics.comics_database import ComicsDatabase
 from barks_fantagraphics.comics_utils import get_abbrev_path
+from comic_utils.comic_consts import OUTLINES_SUFFIX, PNG_FILE_EXT
 from comic_utils.common_typer_options import LogLevelArg
 from comic_utils.panel_override_files import PanelOverrideFiles
 from comic_utils.panel_segmentation import (
@@ -55,6 +62,9 @@ MIN_PANEL_FRACTION = 0.1
 # on a Barks panel, and cut 17 off the slanted panels of volume 8 page 048. At 6, a
 # straight-edged panel still comes out as its corners and nothing else.
 OUTLINE_TOLERANCE_PX = 6.0
+
+# What follows a page's number in the name of the painted copy its outlines were traced on.
+TRACED_IMAGE_ENDING = OUTLINES_SUFFIX + "-traced" + PNG_FILE_EXT
 
 Outline = list[list[int]]
 
@@ -119,6 +129,19 @@ def _describe(outlines: list[Outline]) -> str:
     )
 
 
+def get_traced_image_file(override_files: PanelOverrideFiles) -> Path:
+    """Return where the painted copy a page's outlines were traced on is kept.
+
+    Args:
+        override_files: Where the page's overrides go.
+
+    Returns:
+        The "NNN-outlines-traced.png" beside the page's outlines, which need not exist.
+
+    """
+    return override_files.bounded_dir / (override_files.page_str + TRACED_IMAGE_ENDING)
+
+
 def _load_page_to_trace(srce_file: Path, image_file: Path | None) -> PilImage:
     """Return the image to trace: the page, or the copy of it given in its place."""
     if srce_file.is_symlink():
@@ -167,7 +190,9 @@ def write_page_outlines(  # noqa: PLR0913
         expected_panels: How many panels the page has. A trace that finds another number
             has joined two panels or split one, and is not written.
         image_file: A copy of the page to trace in its place, the same size: the page
-            with a gutter painted back where a drawing crosses it.
+            with a gutter painted back where a drawing crosses it. It is kept beside
+            the outlines when they are written. With none given, the copy kept from the
+            page's last trace is used, if there is one.
         force: Replace an outlines override that is already there.
         dry_run: Trace and report, but write nothing.
 
@@ -181,8 +206,18 @@ def write_page_outlines(  # noqa: PLR0913
 
     """
     outlines_file = override_files.outlines_file
+    kept_file = get_traced_image_file(override_files)
 
-    outlines = trace_panel_outlines(_load_page_to_trace(srce_file, image_file))
+    # A page that needed a painted copy once needs it every time: traced bare it gives
+    # the outlines that were wrong before, with the right number of them often enough.
+    is_kept = kept_file.is_file() and (
+        image_file is None or image_file.resolve() == kept_file.resolve()
+    )
+    if is_kept:
+        image_file = kept_file
+
+    image = _load_page_to_trace(srce_file, image_file)
+    outlines = trace_panel_outlines(image)
 
     if len(outlines) != expected_panels:
         hint = (
@@ -202,15 +237,22 @@ def write_page_outlines(  # noqa: PLR0913
 
     # Say which image was traced. With a painted copy it is not the page, and the copy is
     # the thing to look at if the outlines are wrong.
-    traced = (
-        f'on "{get_abbrev_path(srce_file)}"'
-        if image_file is None
-        else f'for "{get_abbrev_path(srce_file)}" on the copy "{image_file}"'
-    )
+    if image_file is None:
+        traced = f'on "{get_abbrev_path(srce_file)}"'
+    elif is_kept:
+        traced = (
+            f'for "{get_abbrev_path(srce_file)}" on the copy kept from its last trace,'
+            f' "{image_file}"'
+        )
+    else:
+        traced = f'for "{get_abbrev_path(srce_file)}" on the copy "{image_file}"'
     logger.info(f"Traced {len(outlines)} outlines {traced}:\n{_describe(outlines)}")
 
+    keeps_copy = image_file is not None and not is_kept
     if dry_run:
         logger.info(f'Dry run: would write "{outlines_file}":\n{format_outlines(outlines)}')
+        if keeps_copy:
+            logger.info(f'Dry run: would keep the copy that was traced as "{kept_file}".')
         return outlines
 
     if outlines_file.is_file() and not force:
@@ -223,6 +265,11 @@ def write_page_outlines(  # noqa: PLR0913
     outlines_file.parent.mkdir(exist_ok=True)
     outlines_file.write_text(format_outlines(outlines))
     logger.success(f'Wrote "{outlines_file}".')
+
+    if keeps_copy:
+        # As a png: a lossy copy would not trace to these outlines again.
+        image.convert("RGB").save(kept_file)
+        logger.success(f'Kept the copy that was traced as "{kept_file}".')
 
     if override_files.bounds_file.is_file():
         logger.warning(
@@ -286,7 +333,8 @@ def main(  # noqa: PLR0913
         None,
         "--image",
         help="A copy of the page to trace in its place, the same size, with a gutter"
-        " painted back where a drawing crosses it.",
+        " painted back where a drawing crosses it. It is kept beside the outlines, and"
+        " used again without being given.",
     ),
     force: bool = typer.Option(
         default=False, help="Replace an outlines override that is already there."

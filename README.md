@@ -265,7 +265,7 @@ just outline-pages                 # write the two lists (--workers N, 8 unless 
 just outline-sheets                # draw the listed pages of groups A to D, every volume
 just outline-sheets --volume 9     # one volume's sheets again; --groups EF for the rest
 just outline-no 7 17 23            # pages 17 and 23 of volume 7 are to stay as boxes
-just outline-no 7 17 --note borderless   # with a one-word note of why
+just outline-no 7 17 --note "borderless title panel"   # with a note of why
 ```
 
 The list is written twice beside the panel tags, with the same rows: `outline-pages.tsv` has

@@ -167,10 +167,11 @@ outline-pages *flags:
 outline-sheets *flags:
     {{uv_run}} barks-outline-survey sheets {{flags}}
 
-# Record pages that are to stay as boxes, so they leave the list (--note WORD)
+# Record pages that are to stay as boxes, so they leave the list (--note "why")
 [group('comics')]
+[positional-arguments]
 outline-no volume +pages:
-    {{uv_run}} barks-outline-survey no --volume {{volume}} {{pages}}
+    volume=$1; shift; {{uv_run}} barks-outline-survey no --volume "$volume" "$@"
 
 # Quickly browse a volume page
 [group('utils')]

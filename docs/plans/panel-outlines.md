@@ -276,6 +276,24 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
   line named a renumbered panel. The wiki has a small test suite since.
 - **OCR crops** (`vision_prep`): blank out what lies outside the outline, so panel 1 does not show
   the top of panel 2.
+
+  **Half done 2026-12-17**, `barks-ocr` `b223674`. There turned out to be two kinds of crop
+  and they want different things.
+
+  *Panel-tag crops*, the ones Jev, the pixel score and the contact sheets see, are done: a
+  panel that has an outline is cut to it, the rest paper colour, at the box's size
+  (`barks_ocr.utils.panel_crops`). On 9/076, 41% of panel 3's crop had been other panels.
+  Scores held for a page are of the old crops and nothing marks them stale, so both `jev`
+  commands take `--page`, which with `--force` asks again about that page alone. The three
+  converted pages were asked again (panel tags `7f43a3e0`): no label moved; things that
+  were in the next panel fell away (9/076 panel 2, kite 0.37 to 0.04). Switching a page on
+  has to include this step.
+
+  *Vision-pass crops* (`vision_prep`, `vision_seed`) are **not done, and must not simply
+  be blanked**: that pass reads lettering, and lettering overhangs gutters. Cut to its
+  outline, 9/076 panel 4 loses the foot of the S of "SPLAT!". Yet as they stand, five of
+  that page's seven crops show another panel's lettering, two of them a whole balloon.
+  What to do instead is still to be decided.
 - **Text to panel** (`gemini_grouper`, `vision_seed`, `ocr_check`): test against the outline. These
   take the first box that contains the text, and "SOON!" is inside panel 1's box today and will
   be after. The stored groups correctly say panel 2; only re-grouping the page would get it
@@ -306,6 +324,11 @@ Nothing here is needed to fix the boxes. In rough order of value for effort:
 - **Splash pages** (`get_panel_area_fractions` in `barks_fantagraphics/splash_pages.py`): use the
   outline's area. A box overstates a shaped panel. Neither example page is near the 0.47 line
   today.
+
+  **Done 2026-12-17**, reader `875c6aea`. A panel that has an outline is measured by it,
+  counted as a box is so the two kinds compare. On 9/076 the seven shares came to 1.25 of
+  the page by box and come to 0.95 by outline. No splash page changes: the largest panel
+  of the three converted pages is 0.28.
 
 ## To decide
 

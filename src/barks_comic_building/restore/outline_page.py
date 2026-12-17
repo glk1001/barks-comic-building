@@ -24,7 +24,7 @@ with `barks-show-panel-bounds`.
    and says what each should say. Correct them and run again with `--figures-checked`;
 3. the panel segments are synced to the reader;
 4. the page's title is built again, as the built comic is now older than its segments;
-5. the search index is rebuilt, if panels were renumbered;
+5. the entities are tagged again and the search index rebuilt, if panels were renumbered;
 6. with `--jev`, the page's panels are put to Jev again, as its scores were measured on
    crops by box. That is billed, so it is not done unless asked for.
 
@@ -320,8 +320,11 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
         ),
         Step(
             STEP_SEARCH,
-            "rebuild the search index, which holds each group's panel number",
-            ("just", "create-index"),
+            "tag the entities again and rebuild the search index: both go by group, and the"
+            " page's groups were put back in reading order",
+            # Without --tag the build refuses: the entity sidecars name groups by id, and
+            # renumbered panels move the ids of the groups after them.
+            ("just", "create-index", "--tag"),
             repos.ocr,
             no_search,
         ),

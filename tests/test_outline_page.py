@@ -197,6 +197,16 @@ class TestGetFollowThroughSteps:
         assert "--renumbered-ok" not in stops.argv
         assert goes_on.argv == (*stops.argv, "--renumbered-ok")
 
+    def test_the_search_index_is_built_from_entities_tagged_again(self, repos: Repos) -> None:
+        # Renumbered panels move group ids, and the build refuses entities tagged by the
+        # old ones.
+        search = next(
+            step for step in _steps(repos, is_renumbered=True) if step.name == STEP_SEARCH
+        )
+
+        assert search.argv == ("just", "create-index", "--tag")
+        assert search.cwd == repos.ocr
+
     def test_the_search_index_is_rebuilt_only_if_panels_were_renumbered(self, repos: Repos) -> None:
         assert STEP_SEARCH in _to_run(_steps(repos, is_renumbered=True))
 

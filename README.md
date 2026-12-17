@@ -208,12 +208,18 @@ fails. Every one is safe to run again.
 | `wiki` | rebuilds the wiki's index of pages; it stops if a figure names a renumbered panel and says what each should say | `barks-wiki` |
 | `sync` | syncs the panel segments to the reader | `barks-compleat-reader` |
 | `build` | builds the page's title again, as the built comic is older than its new segments | here |
-| `search` | rebuilds the search index, only if panels were renumbered (`--search-index` to insist) | `barks-ocr` |
+| `search` | tags the entities again and rebuilds the search index, only if panels were renumbered (`--search-index` to insist) | `barks-ocr` |
 | `jev` | asks Jev again about the page's panels, whose scores were measured on crops by box. **Billed, so only with `--jev`** | `barks-ocr` |
 
 The two steps that can find something wrong come first and take seconds; the build and the
 search index take minutes. When the wiki step stops, correct the lines it lists and run the
 second step again with `--figures-checked`.
+
+The search step tags again because the entity files beside the index name a page's groups by
+id, and a renumbered panel moves the ids of every group after it; the build refuses entities
+that are not in the text of the group they tag. A hand correction in an
+`entity-corrections-vol-NN.json` is keyed the same way and is **not** moved: if the page has
+one, move it by hand.
 
 `--skip build,search` leaves steps out. Nothing is committed: the last thing printed is what
 changed in the panel-tags and OCR repositories. Two things are left for a person. A note in a

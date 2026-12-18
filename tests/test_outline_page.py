@@ -2,8 +2,10 @@
 
 # ruff: noqa: PLR2004
 
+import csv
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -39,6 +41,13 @@ from barks_comic_building.restore.outline_page import (
     get_tagged_page,
     keep_before_copy,
     run_steps,
+    take_off_outline_list,
+)
+from barks_comic_building.restore.outline_survey import (
+    BY_VOLUME_LIST_FILE,
+    LIST_COLUMNS,
+    RANKED_LIST_FILE,
+    read_list,
 )
 
 if TYPE_CHECKING:
@@ -421,6 +430,10 @@ IN_THE_CORNER = [(20, 160), (200, 160), (200, 280), (20, 280)]
 L_BOX_ONLY = {"size": list(PAGE_SIZE), "panels": [[20, 20, 361, 261]]}
 
 
+def _list_row(volume: int, page: str) -> dict[str, str]:
+    return dict.fromkeys(LIST_COLUMNS, "") | {"volume": str(volume), "page": page}
+
+
 class TestTheFirstStep:
     """Tracing a drawn page: what is written, and what is said about its panels."""
 
@@ -439,6 +452,14 @@ class TestTheFirstStep:
         segments_file = tmp_path / "segments" / "062.json"
         segments_file.parent.mkdir()
         segments_file.write_text(json.dumps(L_BOX_ONLY))
+        tags_root = tmp_path / "tags"
+        tags_root.mkdir()
+        rows = [_list_row(22, "062"), _list_row(22, "070"), _list_row(23, "062")]
+        for name in (RANKED_LIST_FILE, BY_VOLUME_LIST_FILE):
+            with (tags_root / name).open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=LIST_COLUMNS, delimiter="\t")
+                writer.writeheader()
+                writer.writerows(rows)
         return OutlinedPage(
             22,
             "062",
@@ -446,6 +467,7 @@ class TestTheFirstStep:
             override_files,
             segments_file,
             get_before_file(tmp_path / "work", 22, "062"),
+            tags_root,
         )
 
     @pytest.fixture
@@ -488,6 +510,47 @@ class TestTheFirstStep:
         assert "1 -> 2 panels: 1>1 new>2. New: 2." in out
         assert "just show-panel-bounds 22 062" in out
         assert "just outline-page 22 62 --follow-through" in out
+
+    def test_it_takes_the_page_off_the_list(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._trace(page) == 0
+
+        assert bounds_command
+        assert page.tags_root is not None
+        for name in (RANKED_LIST_FILE, BY_VOLUME_LIST_FILE):
+            left = [(row["volume"], row["page"]) for row in read_list(page.tags_root / name)]
+            assert left == [("22", "070"), ("23", "062")]
+        assert "2 are left on it" in capsys.readouterr().out
+
+    def test_a_dry_run_leaves_the_page_on_the_list(
+        self, page: OutlinedPage, bounds_command: list[Step]
+    ) -> None:
+        assert self._trace(page, dry_run=True) == 0
+
+        assert bounds_command == []
+        assert page.tags_root is not None
+        assert len(read_list(page.tags_root / RANKED_LIST_FILE)) == 3
+
+    def test_a_trace_that_is_not_written_leaves_the_page_on_the_list(
+        self, page: OutlinedPage, bounds_command: list[Step]
+    ) -> None:
+        assert self._trace(page, panels=3) == 1
+
+        assert bounds_command == []
+        assert page.tags_root is not None
+        assert len(read_list(page.tags_root / RANKED_LIST_FILE)) == 3
+
+    def test_a_page_not_on_the_list_or_with_no_list_is_written_all_the_same(
+        self, page: OutlinedPage, bounds_command: list[Step]
+    ) -> None:
+        assert page.tags_root is not None
+        (page.tags_root / RANKED_LIST_FILE).unlink()
+
+        assert self._trace(page) == 0
+
+        assert bounds_command
+        assert take_off_outline_list(replace(page, tags_root=None)) is None
 
     def test_it_keeps_the_segments_as_they_were(
         self, page: OutlinedPage, bounds_command: list[Step]

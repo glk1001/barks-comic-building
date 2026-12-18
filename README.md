@@ -207,8 +207,9 @@ just outline-page 21 24 --follow-through --dry-run  # what the second step will 
 just outline-page 21 24 --follow-through
 ```
 
-The first step touches nothing but the page's own override and segments, and says how the panels
-changed: `6 -> 7 panels: 1>1 2>2 3>3 4>4 5>5 new>6 6>7. New: 6.` It takes `--image` and `--force`
+The first step touches nothing but the page's own override and segments and its row of the
+lists (`outline-pages.tsv`, `outline-pages-by-volume.tsv`), which it takes out, and says how
+the panels changed: `6 -> 7 panels: 1>1 2>2 3>3 4>4 5>5 new>6 6>7. New: 6.` It takes `--image` and `--force`
 as `trace-outlines` does, and stops before writing anything if the page still has an `NNN.jpg`.
 It keeps the segments as they were under the restore work directory, in `outline-page/`, which
 is how the second step knows whether panels were renumbered.
@@ -305,7 +306,7 @@ The sheets go under the panel tags' `sheets/outlines/`, a folder per volume, 18 
 sheet: each page with its trace in red over its boxes in blue, captioned with its group and
 its rank in the list. Drawing a volume replaces that volume's old sheets.
 
-A page leaves the list when it has outlines. One that is looked at and should stay as boxes
+A page leaves the list when `just outline-page` writes its outlines. One that is looked at and should stay as boxes
 is recorded with `just outline-no`, in `outline-pages-no.tsv` beside the lists, and is left out
 from then on; take its row out of that file to have it surveyed again. So the list is always
 what is left to decide.

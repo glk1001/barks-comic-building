@@ -25,8 +25,9 @@ order. A page is on it if the trace and the boxes disagree, and is put in a grou
 tags, read here and never written. A volume nobody has reviewed for it has no labels, and
 its irregular pages are then in E and F with nothing to tell them from the rest.
 
-A page leaves the list when it has outlines, or when `no` records that it is to stay as
-boxes, in `outline-pages-no.tsv`. So the list is what is left to decide.
+A page leaves the list when it is given outlines, as `barks-outline-page` takes it off when it
+writes them, or when `no` records that it is to stay as boxes, in `outline-pages-no.tsv`. A
+survey leaves both out. So the list is what is left to decide.
 
 `sheets` draws the listed pages a volume at a time, under the panel tags' `sheets/`:
 each page with its trace in red over its boxes in blue, captioned with its group and its

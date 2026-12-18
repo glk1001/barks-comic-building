@@ -13,7 +13,8 @@ is built on it.
 
 **The first step** traces the page, writes its outlines override, makes its segments
 again and says how the panels changed: which only moved, which were renumbered, which
-are new. Nothing but the page's own override and segments is touched. Look at the result
+are new. Nothing but the page's own override and segments is touched, and its row of the
+list of pages that may want outlines, which it leaves (see `outline_survey`). Look at the result
 with `barks-show-panel-bounds`.
 
 **The second step**, `--follow-through`, is run once the outlines are right:
@@ -82,6 +83,13 @@ from loguru import logger
 
 from barks_comic_building.cli_setup import get_comic_titles, init_logging
 from barks_comic_building.restore.batch_panel_bounds import one_pagers_on_pages
+from barks_comic_building.restore.outline_survey import (
+    BY_VOLUME_LIST_FILE,
+    RANKED_LIST_FILE,
+    get_tags_root,
+    read_list,
+    take_off_lists,
+)
 from barks_comic_building.restore.trace_panel_outlines import (
     OutlinesNotWrittenError,
     find_page,
@@ -580,6 +588,8 @@ class OutlinedPage:
     override_files: PanelOverrideFiles
     segments_file: Path
     before_file: Path
+    # Where the list of pages that may want outlines is; None for no list.
+    tags_root: Path | None = None
 
     @property
     def outlines_file(self) -> Path:
@@ -604,7 +614,33 @@ def _find_outlined_page(
         override_files,
         segments_dir / f"{page_str}.json",
         get_before_file(work_dir, volume, page_str),
+        get_tags_root(comics_database),
     )
+
+
+def take_off_outline_list(page: OutlinedPage) -> int | None:
+    """Take a page that has been given outlines off the list of pages that may want them.
+
+    The list is what is left to decide, and the page is decided. A survey would leave it
+    out too, but one is minutes long and is not run after every page.
+
+    Args:
+        page: The page.
+
+    Returns:
+        How many pages are left on the list, or None if the page was not on it or there
+        is no list.
+
+    """
+    if page.tags_root is None:
+        return None
+    ranked_file = page.tags_root / RANKED_LIST_FILE
+    if not ranked_file.is_file():
+        return None
+    key = (page.volume, page.page_str)
+    if not any((int(row["volume"]), row["page"]) == key for row in read_list(ranked_file)):
+        return None
+    return take_off_lists(ranked_file, page.tags_root / BY_VOLUME_LIST_FILE, [key])
 
 
 def get_follow_through_override(page: OutlinedPage, segments: dict[str, Any] | None) -> Path | None:
@@ -696,6 +732,9 @@ def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
         assert segments is not None
         new_panels = segments["panels"]
         print(f'\nWrote "{page.outlines_file}" and "{page.segments_file}".')
+        left = take_off_outline_list(page)
+        if left is not None:
+            print(f"Taken off the list of pages that may want outlines: {left} are left on it.")
 
     if before is None:
         print("How the panels changed is not known: there were no segments before.")

@@ -37,7 +37,13 @@ from barks_fantagraphics.panel_boxes import PagePanelBoxes, TitlePanelBoxes
 from PIL import Image
 
 from barks_comic_building.query import show_panel_bounds as spb
-from barks_comic_building.query.show_panel_bounds import _build_page_images, _draw_page
+from barks_comic_building.query.show_panel_bounds import (
+    TOGGLE_BOUNDS_KEY,
+    BoundsPage,
+    PanelBoundsViewer,
+    _build_page_images,
+    _load_page,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -202,9 +208,8 @@ class TestBuildingTheOnePagersPage:
         pages = spb.one_pager_page_images(NO_DATABASE, ONE_PAGER)
 
         assert len(pages) == 1
-        label, image = pages[0]
-        assert label == "095", "the volume page, not the collection page"
-        assert image.size == PAGE_SIZE
+        assert pages[0].fanta_page == "095", "the volume page, not the collection page"
+        assert pages[0].image.size == PAGE_SIZE
 
     def test_a_collection_owned_one_pager_still_yields_its_page(
         self, staged: Staged, monkeypatch: pytest.MonkeyPatch
@@ -244,7 +249,7 @@ class TestWhichBuilderIsUsed:
     ) -> None:
         staged.stage_from_the_volume()
         staged.install(monkeypatch)
-        monkeypatch.setattr(spb, "KivyPageViewer", FakeViewer)
+        monkeypatch.setattr(spb, "PanelBoundsViewer", FakeViewer)
 
         def fail(*_args: object, **_kwargs: object) -> None:
             pytest.fail("a one-pager must not be opened as a comic book")
@@ -259,9 +264,9 @@ class TestWhichBuilderIsUsed:
     def test_an_ordinary_title_still_takes_the_comic_book_route(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        page = Image.new("RGBA", PAGE_SIZE)
-        monkeypatch.setattr(spb, "_build_page_images", lambda _db, _title: [("011", page)])
-        monkeypatch.setattr(spb, "KivyPageViewer", FakeViewer)
+        page = BoundsPage("011", Image.new("RGBA", PAGE_SIZE), cast("PagePanelBoxes", None))
+        monkeypatch.setattr(spb, "_build_page_images", lambda _db, _title: [page])
+        monkeypatch.setattr(spb, "PanelBoundsViewer", FakeViewer)
 
         def fail(*_args: object, **_kwargs: object) -> None:
             pytest.fail("an ordinary story must not go through the collection")
@@ -299,11 +304,15 @@ class TestBothKindsOfPanel:
     def _page_boxes(segments_file: Path, label: str = "062") -> PagePanelBoxes:
         return TitlePanelBoxes(NO_DATABASE).get_panel_boxes(segments_file, label)
 
+    @staticmethod
+    def _drawn(png: Path, page_boxes: PagePanelBoxes) -> Image.Image:
+        return BoundsPage("062", _load_page(png, page_boxes), page_boxes).get_image()
+
     def test_a_page_with_outlines_shows_each_outline_and_its_box(self, tmp_path: Path) -> None:
         png = write_page_png(tmp_path / "062.svg.png")
         segments = write_segments(tmp_path / "062.json", with_outlines=True)
 
-        image = _draw_page(png, self._page_boxes(segments))
+        image = self._drawn(png, self._page_boxes(segments))
 
         assert image.getpixel(ON_THE_LS_INNER_EDGE) == GREEN
         assert image.getpixel(ON_THE_LS_BOX_ONLY) == BLUE
@@ -312,7 +321,7 @@ class TestBothKindsOfPanel:
         png = write_page_png(tmp_path / "061.svg.png")
         segments = write_segments(tmp_path / "061.json")
 
-        image = _draw_page(png, self._page_boxes(segments, "061"))
+        image = self._drawn(png, self._page_boxes(segments, "061"))
 
         # Each panel is its box, heavily, and nothing is drawn in the outlined box's colour.
         assert image.getpixel((100, 12)) == GREEN
@@ -325,9 +334,10 @@ class TestBothKindsOfPanel:
         write_segments(staged.segments_source, with_outlines=True)
         staged.install(monkeypatch)
 
-        [(label, image)] = spb.one_pager_page_images(NO_DATABASE, ONE_PAGER)
+        [page] = spb.one_pager_page_images(NO_DATABASE, ONE_PAGER)
+        image = page.get_image()
 
-        assert label == "095"
+        assert page.fanta_page == "095"
         assert image.getpixel(ON_THE_LS_INNER_EDGE) == GREEN
         assert image.getpixel(ON_THE_LS_BOX_ONLY) == BLUE
 
@@ -357,8 +367,71 @@ class TestBothKindsOfPanel:
         monkeypatch.setattr(spb, "TitlePanelBoxes", FakeTitlePanelBoxes)
         database = cast("ComicsDatabase", FakeDatabase(FakeComic(svg_files)))
 
-        pages = dict(_build_page_images(database, "Frozen Gold"))
+        pages = {
+            page.fanta_page: page.get_image()
+            for page in _build_page_images(database, "Frozen Gold")
+        }
 
         assert list(pages) == ["061", "062"]
         assert not has_colour(pages["061"], BLUE)
         assert pages["062"].getpixel(ON_THE_LS_BOX_ONLY) == BLUE
+
+
+class _Shown:
+    """Stands in for the viewer's label and image widget: keeps what it is given."""
+
+    text = ""
+    texture: Any = None
+
+
+class TestTheBoundsCanBeHidden:
+    @pytest.fixture
+    def viewer(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PanelBoundsViewer:
+        png = write_page_png(tmp_path / "062.svg.png")
+        page_boxes = TitlePanelBoxes(NO_DATABASE).get_panel_boxes(
+            write_segments(tmp_path / "062.json", with_outlines=True), "062"
+        )
+        page = BoundsPage("062", _load_page(png, page_boxes), page_boxes)
+        # The texture is the image itself, so what would be shown can be looked at.
+        monkeypatch.setattr(spb, "pil_to_texture", lambda image: image)
+        viewer = PanelBoundsViewer(window_title="Panel bounds", pages=[page], start_page=1)
+        viewer._page_label = cast("Any", _Shown())  # noqa: SLF001
+        viewer._image_widget = cast("Any", _Shown())  # noqa: SLF001
+        return viewer
+
+    @staticmethod
+    def _shown(viewer: PanelBoundsViewer) -> tuple[str, Image.Image]:
+        assert viewer._page_label is not None  # noqa: SLF001
+        assert viewer._image_widget is not None  # noqa: SLF001
+        return viewer._page_label.text, viewer._image_widget.texture  # noqa: SLF001
+
+    def test_the_bounds_are_shown_to_begin_with(self, viewer: PanelBoundsViewer) -> None:
+        viewer._show_current()  # noqa: SLF001
+
+        text, image = self._shown(viewer)
+        assert "bounds on" in text
+        assert image.getpixel(ON_THE_LS_INNER_EDGE) == GREEN
+
+    def test_the_key_hides_them_and_shows_them_again(self, viewer: PanelBoundsViewer) -> None:
+        assert viewer._on_key_down(None, 98, 0, TOGGLE_BOUNDS_KEY, [])  # noqa: SLF001
+
+        text, image = self._shown(viewer)
+        assert "bounds off" in text
+        assert not has_colour(image, GREEN)
+        assert not has_colour(image, BLUE)
+
+        viewer._on_key_down(None, 98, 0, TOGGLE_BOUNDS_KEY, [])  # noqa: SLF001
+
+        text, image = self._shown(viewer)
+        assert "bounds on" in text
+        assert image.getpixel(ON_THE_LS_BOX_ONLY) == BLUE
+
+    def test_drawing_the_bounds_leaves_the_page_as_it_was(self, viewer: PanelBoundsViewer) -> None:
+        viewer._show_current()  # noqa: SLF001
+        viewer.toggle_bounds()
+
+        assert not has_colour(self._shown(viewer)[1], GREEN)
+
+    def test_another_key_is_left_to_the_viewer(self, viewer: PanelBoundsViewer) -> None:
+        assert not viewer._on_key_down(None, 120, 0, "x", [])  # noqa: SLF001
+        assert viewer.show_bounds

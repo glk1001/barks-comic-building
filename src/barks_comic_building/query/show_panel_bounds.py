@@ -10,8 +10,13 @@ not know about outlines takes the panel to be.
 Nothing here tells the two kinds apart. The panels come from `TitlePanelBoxes`, which
 gives a panel its outline when the segments have one, and `draw_panel_bounds_on_image`
 draws whichever it is given.
+
+The `b` key takes the bounds off the page and puts them back, to see the art they cover -
+a gutter, the corner of a frame. Each page is kept as it is, with its panels beside it,
+and the bounds are drawn on a copy as the page is shown.
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2 as cv
@@ -33,7 +38,7 @@ from barks_fantagraphics.panel_boxes import (
     TitlePanelBoxes,
     check_page_panel_boxes,
 )
-from barks_kivy_ui.page_viewer import KivyPageViewer
+from barks_kivy_ui.page_viewer import KivyPageViewer, pil_to_texture
 from comic_utils.comic_consts import JSON_FILE_EXT, SVG_FILE_EXT
 from comic_utils.common_typer_options import LogLevelArg, TitleArg
 from comic_utils.cv_image_utils import get_bw_image_from_alpha, validate_page_bw_image
@@ -45,9 +50,35 @@ from barks_comic_building.cli_setup import init_logging
 
 APP_LOGGING_NAME = "span"
 
+TOGGLE_BOUNDS_KEY = "b"
 
-def _draw_page(png_file: Path, page_panel_boxes: PagePanelBoxes) -> Image.Image:
-    """Return one restored page with its panels drawn on: boxes, or outlines where it has them.
+
+@dataclass(frozen=True, slots=True)
+class BoundsPage:
+    """One restored page as it is, and its panels.
+
+    Attributes:
+        fanta_page: The page's number in its volume, zero-padded.
+        image: The page, with nothing drawn on it.
+        panel_boxes: Its panels, from its segments file.
+
+    """
+
+    fanta_page: str
+    image: Image.Image
+    panel_boxes: PagePanelBoxes
+
+    def get_image(self, *, show_bounds: bool = True) -> Image.Image:
+        """Return the page to show: with its panels drawn on a copy, or as it is."""
+        if not show_bounds:
+            return self.image
+        image = self.image.copy()
+        draw_panel_bounds_on_image(image, self.panel_boxes)
+        return image
+
+
+def _load_page(png_file: Path, page_panel_boxes: PagePanelBoxes) -> Image.Image:
+    """Return one restored page, ready for its panels to be drawn on: boxes, or outlines.
 
     Args:
         png_file: The restored svg's png rendering.
@@ -69,7 +100,6 @@ def _draw_page(png_file: Path, page_panel_boxes: PagePanelBoxes) -> Image.Image:
     pil_image = Image.fromarray(cv.merge([bw_image, bw_image, bw_image])).convert("RGBA")
 
     check_page_panel_boxes(pil_image.size, page_panel_boxes)
-    draw_panel_bounds_on_image(pil_image, page_panel_boxes)
 
     return pil_image
 
@@ -103,9 +133,7 @@ def one_pager_where(title: Titles) -> str:
     return f"Vol {volume}, page {get_page_str(page)}"
 
 
-def one_pager_page_images(
-    comics_database: ComicsDatabase, title: Titles
-) -> list[tuple[str, Image.Image]]:
+def one_pager_page_images(comics_database: ComicsDatabase, title: Titles) -> list[BoundsPage]:
     """Return the one page of a one-pager, labelled by the volume it really lives in.
 
     A one-pager has no `.ini` of its own - it is a member of the `All One-Pagers`
@@ -154,27 +182,68 @@ def one_pager_page_images(
 
     page_panel_boxes = TitlePanelBoxes(comics_database).get_panel_boxes(segments_file, label)
 
-    return [(label, _draw_page(png_file, page_panel_boxes))]
+    return [BoundsPage(label, _load_page(png_file, page_panel_boxes), page_panel_boxes)]
 
 
-def _build_page_images(
-    comics_database: ComicsDatabase, title: str
-) -> list[tuple[str, Image.Image]]:
+def _build_page_images(comics_database: ComicsDatabase, title: str) -> list[BoundsPage]:
     comic = comics_database.get_comic_book(title)
     svg_files = comic.get_srce_restored_svg_story_files(RESTORABLE_PAGE_TYPES)
     title_pages_panel_boxes = TitlePanelBoxes(comics_database).get_page_panel_boxes(
         STR_TITLE_TO_ENUM[title]
     )
 
-    return [
-        (
-            svg_file.stem,
-            _draw_page(
-                Path(str(svg_file) + PNG_FILE_EXT), title_pages_panel_boxes.pages[svg_file.stem]
-            ),
+    pages = []
+    for svg_file in svg_files:
+        page_panel_boxes = title_pages_panel_boxes.pages[svg_file.stem]
+        png_file = Path(str(svg_file) + PNG_FILE_EXT)
+        pages.append(
+            BoundsPage(svg_file.stem, _load_page(png_file, page_panel_boxes), page_panel_boxes)
         )
-        for svg_file in svg_files
-    ]
+    return pages
+
+
+class PanelBoundsViewer(KivyPageViewer):
+    """The page viewer, with the panels' bounds drawn on each page and a key to hide them."""
+
+    def __init__(self, *, window_title: str, pages: list[BoundsPage], start_page: int) -> None:
+        super().__init__(
+            window_title=window_title,
+            pages=[(page.fanta_page, page.image) for page in pages],
+            start_page=start_page,
+        )
+        self._bounds_pages = pages
+        self.show_bounds = True
+
+    def toggle_bounds(self) -> None:
+        """Take the bounds off the pages if they are on, else put them back."""
+        self.show_bounds = not self.show_bounds
+        self._show_current()
+
+    # Named as the viewer names them, underscores and all, so this can stand in for its own.
+    def _on_key_down(
+        self,
+        _window: object,
+        key: int,
+        _scancode: int,
+        _codepoint: str | None,
+        _modifiers: list[str],
+    ) -> bool:
+        if _codepoint == TOGGLE_BOUNDS_KEY and "ctrl" not in _modifiers:
+            self.toggle_bounds()
+            return True
+        return super()._on_key_down(_window, key, _scancode, _codepoint, _modifiers)
+
+    def _show_current(self) -> None:
+        page = self._bounds_pages[self._index]
+        assert self._page_label is not None
+        assert self._image_widget is not None
+
+        bounds = "on" if self.show_bounds else "off"
+        self._page_label.text = (
+            f"Page {self._index + 1} of {len(self._bounds_pages)}   [fanta: {page.fanta_page}]"
+            f"   bounds {bounds} ({TOGGLE_BOUNDS_KEY} to toggle)"
+        )
+        self._image_widget.texture = pil_to_texture(page.get_image(show_bounds=self.show_bounds))
 
 
 def show_panel_bounds(
@@ -211,7 +280,7 @@ def show_panel_bounds(
 
     start_page = 1
     if start_fanta_page is not None:
-        fanta_pages = [fanta_page for fanta_page, _ in pages]
+        fanta_pages = [page.fanta_page for page in pages]
         if start_fanta_page in fanta_pages:
             start_page = fanta_pages.index(start_fanta_page) + 1
         else:
@@ -219,7 +288,7 @@ def show_panel_bounds(
                 f'Fanta page "{start_fanta_page}" not found in "{title}"; showing first page.'
             )
 
-    KivyPageViewer(
+    PanelBoundsViewer(
         window_title=window_title,
         pages=pages,
         start_page=start_page,

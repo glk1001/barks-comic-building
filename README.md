@@ -174,6 +174,7 @@ just show-panel-bounds 22 062
 The outlines are a trace, so look at them before trusting them. `show-panel-bounds` draws each
 outline heavily and, thinly in blue, the box round it: the box is what anything that does not
 know about outlines takes the panel to be. A page without outlines is shown as it always was.
+The `b` key takes the bounds off and puts them back, to see the art under them.
 
 They are written once and read from then on; the command will not replace an existing file
 without `--force`, because the file may have been corrected by hand. Where a drawing crosses a

@@ -35,14 +35,17 @@ Each is a command that could be typed by hand and is printed before it is run. T
 that can find something wrong come first and take seconds; the build and the search index
 take minutes. The first that fails stops the rest. Every one is safe to run again, so the
 answer to a failure is to put it right and run `--follow-through` again. Nothing is
-committed anywhere: the last thing printed is what was changed in the repositories that
-are under git.
+committed anywhere. What is printed last is what is still owed for the page and is not
+done here - taking a re-bounded page off the list, Jev for panels that have no scores, the
+search index after a renumbering - with the command for each, and then what was changed
+in the repositories that are under git.
 
 **A page given new bounds by hand** - an `NNN.jpg` bounds override, its segments made again
 from it - leaves the same things behind as one given outlines, and `--follow-through` brings
 them into step the same way. There is no first step for it, and so no copy of the segments
-as they were: the tags step says how the panels changed, as it pairs the panel tags' old
-boxes with the new ones, and stops there if a panel is nowhere on the page.
+as they were: how the panels changed is worked out from the panel tags' boxes, which are
+the old ones until the tags step moves them, and that step stops if a panel is nowhere on
+the page.
 
 **A one-pager** is given outlines on its own page, but is tagged and built as a page of
 the "All One-Pagers" collection: its panel tags are under its collection page, and it is
@@ -618,6 +621,17 @@ def _find_outlined_page(
     )
 
 
+def is_on_outline_list(page: OutlinedPage) -> bool:
+    """Return whether a page is on the list of pages that may want outlines."""
+    if page.tags_root is None:
+        return False
+    ranked_file = page.tags_root / RANKED_LIST_FILE
+    key = (page.volume, page.page_str)
+    return ranked_file.is_file() and any(
+        (int(row["volume"]), row["page"]) == key for row in read_list(ranked_file)
+    )
+
+
 def take_off_outline_list(page: OutlinedPage) -> int | None:
     """Take a page that has been given outlines off the list of pages that may want them.
 
@@ -632,15 +646,13 @@ def take_off_outline_list(page: OutlinedPage) -> int | None:
         is no list.
 
     """
-    if page.tags_root is None:
+    if page.tags_root is None or not is_on_outline_list(page):
         return None
-    ranked_file = page.tags_root / RANKED_LIST_FILE
-    if not ranked_file.is_file():
-        return None
-    key = (page.volume, page.page_str)
-    if not any((int(row["volume"]), row["page"]) == key for row in read_list(ranked_file)):
-        return None
-    return take_off_lists(ranked_file, page.tags_root / BY_VOLUME_LIST_FILE, [key])
+    return take_off_lists(
+        page.tags_root / RANKED_LIST_FILE,
+        page.tags_root / BY_VOLUME_LIST_FILE,
+        [(page.volume, page.page_str)],
+    )
 
 
 def get_follow_through_override(page: OutlinedPage, segments: dict[str, Any] | None) -> Path | None:
@@ -663,6 +675,145 @@ def get_follow_through_override(page: OutlinedPage, segments: dict[str, Any] | N
     if segments is not None and page.bounds_file.is_file():
         return page.bounds_file
     return None
+
+
+def _read_tag_panels(tags_file: Path | None) -> list[dict[str, Any]] | None:
+    if tags_file is None or not tags_file.is_file():
+        return None
+    return json.loads(tags_file.read_text())["panels"]
+
+
+def get_tags_changes(tags_file: Path | None, new_panels: Sequence[RawPanel]) -> PanelChanges | None:
+    """Work out how a page's panels changed from its panel tags' boxes.
+
+    Until the tags step moves them, the panel tags hold the page's old boxes, and they are
+    the only record of them a page given new bounds by hand has.
+
+    Args:
+        tags_file: The page's panel tags file, or None if it has none.
+        new_panels: The page's boxes as they are, each ``[x, y, w, h]``.
+
+    Returns:
+        The changes, or None if that is not known: there are no tags, or they are already
+        on the new boxes, which says nothing of what the page had before.
+
+    """
+    tag_panels = _read_tag_panels(tags_file)
+    if tag_panels is None:
+        return None
+    old_panels = [panel["box"] for panel in tag_panels]
+    if [list(box) for box in old_panels] == [list(box) for box in new_panels]:
+        return None
+    return get_panel_changes(old_panels, new_panels)
+
+
+def count_panels_without_scores(tags_file: Path | None) -> int:
+    """Return how many of a page's panels Jev has not scored.
+
+    Both of Jev's questions count: the silhouette score, and which things the panel shows.
+    The tags step clears both for a panel made whole from pieces.
+
+    Args:
+        tags_file: The page's panel tags file, or None if it has none.
+
+    Returns:
+        The number of panels missing either answer; 0 if there are no tags.
+
+    """
+    return sum(
+        1
+        for panel in _read_tag_panels(tags_file) or []
+        if panel["tags"].get("silhouette", {}).get("jev_score") is None
+        or not panel["tags"].get("things", {}).get("jev")
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StillOwed:
+    """What a page's follow-through leaves to be done, as it found it.
+
+    Attributes:
+        re_bounded: The page was given new bounds by hand, not outlines.
+        on_list: The page is on the list of pages that may want outlines.
+        without_scores: How many of its panels Jev has not scored.
+        is_renumbered: Whether its panels were renumbered, or None if that is not known.
+        search_index: The search index was rebuilt in this run.
+
+    """
+
+    re_bounded: bool
+    on_list: bool
+    without_scores: int
+    is_renumbered: bool | None
+    search_index: bool
+
+
+def get_still_to_do(
+    page: OutlinedPage, tagged: TaggedPage, repos: Repos, owed: StillOwed
+) -> list[str]:
+    """Say what is still to be done for a page after its follow-through, and how.
+
+    Args:
+        page: The page.
+        tagged: Where its panel tags are and the comic it is built in.
+        repos: Where the repositories are.
+        owed: What the follow-through left.
+
+    Returns:
+        One entry for each thing, with the commands that do it; empty if nothing is owed.
+
+    """
+    todo = []
+    if owed.re_bounded and owed.on_list:
+        todo.append(
+            "It is still on the list of pages that may want outlines. Say why it stays as"
+            " boxes, and it leaves the list:\n"
+            f'  just outline-no {page.volume} {int(page.page_str)} --note "re-bounded: <why>"'
+        )
+    if owed.without_scores and tagged.title:
+        commands = [
+            Step(
+                STEP_JEV,
+                "",
+                _uv_run(
+                    repos.ocr,
+                    tool,
+                    "jev",
+                    "--title",
+                    tagged.title,
+                    "--page",
+                    str(int(tagged.page_str)),
+                ),
+                repos.ocr,
+            ).command
+            for tool in ("barks-ocr-panel-tags", "barks-ocr-panel-things")
+        ]
+        todo.append(
+            f"{owed.without_scores} of its panels have no Jev scores. Ask Jev about them (billed):"
+            " without --force, only the panels with no scores are asked.\n"
+            + "\n".join(f"  {command}" for command in commands)
+        )
+    if not owed.search_index and owed.is_renumbered is not False:
+        why = (
+            "Its panels were renumbered: search shows their old numbers"
+            if owed.is_renumbered
+            else "If its panels were renumbered, search shows their old numbers"
+        )
+        todo.append(
+            f"{why} until the search index is rebuilt. That takes minutes, and one rebuild"
+            f" serves every page, so run it once, after the last page:\n"
+            f"  cd {repos.ocr} && just create-index --tag"
+        )
+    return todo
+
+
+def _print_still_to_do(todo: Sequence[str]) -> None:
+    if not todo:
+        print("\nNothing else is owed for this page.")
+        return
+    print("\nStill to do for this page:")
+    for number, thing in enumerate(todo, start=1):
+        print(f"{number}. {thing}")
 
 
 def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
@@ -786,37 +937,54 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
         )
         return 1
 
-    before = _read_segments(page.before_file) if override == page.outlines_file else None
-    changes = None if before is None else get_panel_changes(before["panels"], segments["panels"])
-    if override == page.bounds_file:
+    title, _comic_page = get_title_from_volume_page(comics_database, page.volume, page.page_str)
+    tagged = get_tagged_page(page.volume, page.page_str, title)
+    tags_file = (
+        None
+        if page.tags_root is None
+        else page.tags_root
+        / comics_database.get_fantagraphics_volume_title(tagged.volume)
+        / f"{tagged.page_str}.json"
+    )
+
+    re_bounded = override == page.bounds_file
+    if re_bounded:
+        changes = get_tags_changes(tags_file, segments["panels"])
         print(
             "The page has new bounds. How its panels changed is said by the tags step, which"
             " pairs the panel tags' old boxes with the new ones."
+            if changes is None
+            else f"The page has new bounds. Against its panel tags' boxes: {changes.describe()}"
         )
-    elif changes is None:
-        print("How the panels changed is not known: this command did not make the outlines.")
     else:
-        print(changes.describe())
-        if changes.lost:
-            print(
-                "Nothing was run: a panel the page had is nowhere on it now, and its tags,"
-                " lettering and notes have nowhere to go. Correct the outlines first."
-            )
-            return 1
+        before = _read_segments(page.before_file)
+        changes = (
+            None if before is None else get_panel_changes(before["panels"], segments["panels"])
+        )
+        if changes is None:
+            print("How the panels changed is not known: this command did not make the outlines.")
+        else:
+            print(changes.describe())
+            if changes.lost:
+                print(
+                    "Nothing was run: a panel the page had is nowhere on it now, and its tags,"
+                    " lettering and notes have nowhere to go. Correct the outlines first."
+                )
+                return 1
 
-    title, _comic_page = get_title_from_volume_page(comics_database, page.volume, page.page_str)
-    tagged = get_tagged_page(page.volume, page.page_str, title)
     if tagged.volume != page.volume:
         print(
             f'"{title}" is a one-pager: it is tagged as Vol. {tagged.volume} page'
             f' {tagged.page_str} and built in "{tagged.title}".'
         )
+    repos = Repos.beside(_own_repo())
+    is_renumbered = None if changes is None else changes.is_renumbered
     steps = get_follow_through_steps(
         tagged.volume,
         tagged.page_str,
         tagged.title,
-        Repos.beside(_own_repo()),
-        is_renumbered=None if changes is None else changes.is_renumbered,
+        repos,
+        is_renumbered=is_renumbered,
         jev=jev,
         search_index=search_index,
         figures_checked=figures_checked,
@@ -824,6 +992,14 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
     )
     code = run_steps(steps, run_command, dry_run=dry_run)
     if code == 0 and not dry_run:
+        owed = StillOwed(
+            re_bounded=re_bounded,
+            on_list=is_on_outline_list(page),
+            without_scores=count_panels_without_scores(tags_file),
+            is_renumbered=is_renumbered,
+            search_index=search_index,
+        )
+        _print_still_to_do(get_still_to_do(page, tagged, repos, owed))
         _print_uncommitted(comics_database, page.volume)
     return code
 

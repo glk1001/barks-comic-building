@@ -219,9 +219,10 @@ fails. Every one is safe to run again.
 
 A page given **new bounds by hand** instead (an `NNN.jpg` in `bounded/`, its segments made again
 with `just panels`) leaves the same things behind, and `just outline-page V P --follow-through`
-brings them into step too. It has no first step, so no copy of the segments as they were: the
-`tags` step says how the panels changed, as it pairs the tags' old boxes with the new ones. A
-page that is to stay as boxes still has to be taken off the list with `just outline-no`.
+brings them into step too. It has no first step, so no copy of the segments as they were: how
+the panels changed is worked out from the panel tags' boxes, which are the old ones until the
+`tags` step moves them. A page that is to stay as boxes still has to be taken off the list with
+`just outline-no`, and the follow-through ends by saying so.
 
 A **one-pager** is given outlines on its own page (`just outline-page 6 38 ...`), but its panel
 tags are kept under its page in the "All One-Pagers" collection and it is built only as part of
@@ -253,8 +254,11 @@ that are not in the text of the group they tag. A hand correction in an
 `entity-corrections-vol-NN.json` is keyed the same way and is **not** moved: if the page has
 one, move it by hand.
 
-`--skip build,sync` leaves steps out. Nothing is committed: the last thing printed is what
-changed in the panel-tags and OCR repositories. Two things are left for a person. A note in a
+`--skip build,sync` leaves steps out. A run ends with **what is still to do for the page**, each
+with its command: `just outline-no` for a re-bounded page still on the list, Jev for panels that
+have no scores (a panel made whole from pieces loses them), and the search index after a
+renumbering. Nothing is committed: the last thing printed is what changed in the panel-tags and
+OCR repositories. Two things are left for a person. A note in a
 page capture that may be about a *new* panel is listed and not changed, as only its words say
 which panel it means. And a page with a panel that is really gone is not moved at all.
 

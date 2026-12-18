@@ -33,12 +33,17 @@ from barks_comic_building.restore.outline_page import (
     OutlinedPage,
     Repos,
     Step,
+    StillOwed,
     TaggedPage,
+    count_panels_without_scores,
     get_before_file,
     get_follow_through_override,
     get_follow_through_steps,
     get_panel_changes,
+    get_still_to_do,
     get_tagged_page,
+    get_tags_changes,
+    is_on_outline_list,
     keep_before_copy,
     run_steps,
     take_off_outline_list,
@@ -745,6 +750,252 @@ class TestTheSecondStep:
 
         assert ran == []
         assert "has no outlines, and the page has no bounds override" in capsys.readouterr().out
+
+
+def _tag_panel(box: list[int], *, silhouette: float | None, things: bool) -> dict:
+    return {
+        "index": 0,
+        "box": box,
+        "tags": {
+            "silhouette": {"label": None, "jev_score": silhouette},
+            "things": {"jev": {"car": 0.1}} if things else {},
+        },
+    }
+
+
+def _write_tags(tags_file: Path, panels: list[dict]) -> None:
+    tags_file.parent.mkdir(parents=True, exist_ok=True)
+    tags_file.write_text(json.dumps({"page": {}, "panels": panels}))
+
+
+class _VolumeTitles:
+    """Stands in for the comics database: only volume titles are asked of it."""
+
+    @staticmethod
+    def get_fantagraphics_volume_title(volume: int) -> str:
+        return f"Vol {volume}"
+
+
+class TestTheSecondStepRun:
+    """What a follow-through that runs says is still to do."""
+
+    # Two side by side, then one across: the tags still hold the old split top row.
+    OLD = [[20, 20, 170, 121], [210, 20, 171, 121], [20, 160, 181, 121]]  # noqa: RUF012
+    NEW = [[20, 20, 361, 121], [20, 160, 181, 121]]  # noqa: RUF012
+
+    @pytest.fixture
+    def page(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> OutlinedPage:
+        override_files = PanelOverrideFiles(tmp_path / "fixes" / "bounded", "171")
+        override_files.bounded_dir.mkdir(parents=True)
+        segments_file = tmp_path / "segments" / "171.json"
+        segments_file.parent.mkdir()
+        tags_root = tmp_path / "tags"
+        tags_root.mkdir()
+        with (tags_root / RANKED_LIST_FILE).open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=LIST_COLUMNS, delimiter="\t")
+            writer.writeheader()
+            writer.writerows([_list_row(4, "171")])
+        _write_tags(
+            tags_root / "Vol 4" / "171.json",
+            [_tag_panel(box, silhouette=0.5, things=True) for box in self.OLD],
+        )
+        override_files.bounds_file.write_bytes(b"a jpg")
+        os.utime(override_files.bounds_file, (1_000, 1_000))
+        segments_file.write_text(json.dumps({"size": list(PAGE_SIZE), "panels": self.NEW}))
+        os.utime(segments_file, (2_000, 2_000))
+
+        def move_tags(step: Step) -> int:
+            # The tags step: the boxes move, and the panel made whole loses its scores.
+            if step.name == STEP_TAGS:
+                _write_tags(
+                    tags_root / "Vol 4" / "171.json",
+                    [
+                        _tag_panel(self.NEW[0], silhouette=None, things=False),
+                        _tag_panel(self.NEW[1], silhouette=0.5, things=True),
+                    ],
+                )
+            return 0
+
+        monkeypatch.setattr(outline_module, "run_command", move_tags)
+        monkeypatch.setattr(
+            outline_module, "get_title_from_volume_page", lambda *_args: ("A Title", None)
+        )
+        monkeypatch.setattr(outline_module, "_print_uncommitted", lambda *_args: None)
+        return OutlinedPage(
+            4,
+            "171",
+            tmp_path / "restored" / "171.png",
+            override_files,
+            segments_file,
+            get_before_file(tmp_path / "work", 4, "171"),
+            tags_root,
+        )
+
+    @staticmethod
+    def _follow_through(page: OutlinedPage, *, dry_run: bool) -> int:
+        return outline_module._follow_through(  # noqa: SLF001
+            cast("ComicsDatabase", _VolumeTitles()),
+            page,
+            jev=False,
+            search_index=False,
+            figures_checked=False,
+            skip=frozenset(),
+            dry_run=dry_run,
+        )
+
+    def test_it_says_what_is_still_to_do_for_a_re_bounded_page(
+        self, page: OutlinedPage, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._follow_through(page, dry_run=False) == 0
+
+        out = capsys.readouterr().out
+        assert "Against its panel tags' boxes: 3 -> 2 panels" in out
+        assert "Still to do for this page:" in out
+        assert 'just outline-no 4 171 --note "re-bounded: <why>"' in out
+        assert "1 of its panels have no Jev scores" in out
+        assert "Its panels were renumbered" in out
+
+    def test_a_dry_run_says_how_the_panels_changed_but_not_what_is_owed(
+        self, page: OutlinedPage, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._follow_through(page, dry_run=True) == 0
+
+        out = capsys.readouterr().out
+        assert "Against its panel tags' boxes: 3 -> 2 panels" in out
+        assert "renumbered and search shows their old numbers" in out
+        assert "Still to do" not in out
+
+
+class TestStillToDo:
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> OutlinedPage:
+        return OutlinedPage(
+            6,
+            "124",
+            tmp_path / "124.png",
+            PanelOverrideFiles(tmp_path, "124"),
+            tmp_path / "124.json",
+            tmp_path / "before.json",
+        )
+
+    TAGGED = TaggedPage(6, "124", "Donald of the Coast Guard")
+    NOTHING = StillOwed(
+        re_bounded=True, on_list=False, without_scores=0, is_renumbered=False, search_index=False
+    )
+
+    def test_nothing_is_owed(self, page: OutlinedPage, repos: Repos) -> None:
+        assert get_still_to_do(page, self.TAGGED, repos, self.NOTHING) == []
+
+    def test_a_re_bounded_page_on_the_list_is_to_be_marked_no(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        (todo,) = get_still_to_do(page, self.TAGGED, repos, replace(self.NOTHING, on_list=True))
+
+        assert 'just outline-no 6 124 --note "re-bounded: <why>"' in todo
+
+    def test_an_outlined_page_is_not_marked_no(self, page: OutlinedPage, repos: Repos) -> None:
+        owed = replace(self.NOTHING, re_bounded=False, on_list=True)
+
+        assert get_still_to_do(page, self.TAGGED, repos, owed) == []
+
+    def test_panels_without_scores_are_put_to_jev_without_force(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        # A one-pager is asked about as its collection page.
+        tagged = TaggedPage(1, "504", "All One-Pagers")
+
+        (todo,) = get_still_to_do(page, tagged, repos, replace(self.NOTHING, without_scores=2))
+
+        assert todo.startswith("2 of its panels have no Jev scores")
+        assert 'barks-ocr-panel-tags jev --title "All One-Pagers" --page 504' in todo
+        assert 'barks-ocr-panel-things jev --title "All One-Pagers" --page 504' in todo
+        assert "--force" not in todo.splitlines()[1]
+
+    def test_a_page_no_title_owns_is_not_put_to_jev(self, page: OutlinedPage, repos: Repos) -> None:
+        tagged = TaggedPage(6, "124", "")
+
+        assert get_still_to_do(page, tagged, repos, replace(self.NOTHING, without_scores=2)) == []
+
+    def test_the_search_index_is_owed_after_a_renumbering(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        (todo,) = get_still_to_do(
+            page, self.TAGGED, repos, replace(self.NOTHING, is_renumbered=True)
+        )
+
+        assert todo.startswith("Its panels were renumbered")
+        assert todo.endswith(f"cd {repos.ocr} && just create-index --tag")
+
+    def test_the_search_index_may_be_owed_when_that_is_not_known(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        (todo,) = get_still_to_do(
+            page, self.TAGGED, repos, replace(self.NOTHING, is_renumbered=None)
+        )
+
+        assert todo.startswith("If its panels were renumbered")
+
+    def test_the_search_index_is_not_owed_once_it_is_rebuilt(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        owed = replace(self.NOTHING, is_renumbered=True, search_index=True)
+
+        assert get_still_to_do(page, self.TAGGED, repos, owed) == []
+
+
+class TestFromThePanelTags:
+    def test_changes_are_known_from_old_boxes(self, tmp_path: Path) -> None:
+        tags_file = tmp_path / "124.json"
+        _write_tags(
+            tags_file,
+            [_tag_panel(box, silhouette=0.5, things=True) for box in TestTheSecondStepRun.OLD],
+        )
+
+        changes = get_tags_changes(tags_file, TestTheSecondStepRun.NEW)
+
+        assert changes is not None
+        assert changes.is_renumbered
+        # One half of the old top row carries on as the whole; the other is a piece of it.
+        assert len(changes.merged) == 1
+        assert changes.new_count == 2
+
+    def test_tags_already_on_the_new_boxes_say_nothing(self, tmp_path: Path) -> None:
+        tags_file = tmp_path / "124.json"
+        _write_tags(
+            tags_file,
+            [_tag_panel(box, silhouette=0.5, things=True) for box in TestTheSecondStepRun.NEW],
+        )
+
+        assert get_tags_changes(tags_file, TestTheSecondStepRun.NEW) is None
+        assert get_tags_changes(None, TestTheSecondStepRun.NEW) is None
+        assert get_tags_changes(tmp_path / "missing.json", TestTheSecondStepRun.NEW) is None
+
+    def test_a_panel_missing_either_answer_has_no_scores(self, tmp_path: Path) -> None:
+        tags_file = tmp_path / "124.json"
+        _write_tags(
+            tags_file,
+            [
+                _tag_panel([0, 0, 9, 9], silhouette=0.5, things=True),
+                _tag_panel([0, 0, 9, 9], silhouette=None, things=True),
+                _tag_panel([0, 0, 9, 9], silhouette=0.5, things=False),
+            ],
+        )
+
+        assert count_panels_without_scores(tags_file) == 2
+        assert count_panels_without_scores(None) == 0
+
+    def test_only_its_own_page_is_on_the_list(self, tmp_path: Path) -> None:
+        page = OutlinedPage(
+            6, "124", tmp_path, PanelOverrideFiles(tmp_path, "124"), tmp_path, tmp_path, tmp_path
+        )
+        with (tmp_path / RANKED_LIST_FILE).open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=LIST_COLUMNS, delimiter="\t")
+            writer.writeheader()
+            writer.writerows([_list_row(6, "125")])
+
+        assert not is_on_outline_list(page)
+        assert not is_on_outline_list(replace(page, tags_root=None))
+        assert is_on_outline_list(replace(page, page_str="125"))
 
 
 class TestGetTaggedPage:

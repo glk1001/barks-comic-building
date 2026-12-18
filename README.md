@@ -222,6 +222,12 @@ brings them into step too. It has no first step, so no copy of the segments as t
 `tags` step says how the panels changed, as it pairs the tags' old boxes with the new ones. A
 page that is to stay as boxes still has to be taken off the list with `just outline-no`.
 
+A **one-pager** is given outlines on its own page (`just outline-page 6 38 ...`), but its panel
+tags are kept under its page in the "All One-Pagers" collection and it is built only as part of
+that collection. The follow-through says so, and runs its tags, build and Jev steps for the
+collection page (Vol. 1 page 504 for 6/038) and `--title "All One-Pagers"`. The build is of the
+whole collection, so it takes longer than one story's.
+
 | Step | What it does | Where |
 |---|---|---|
 | `tags` | moves the panel tags onto the new boxes; where panels were renumbered, renumbers the page's OCR groups and page capture | `barks-ocr` |

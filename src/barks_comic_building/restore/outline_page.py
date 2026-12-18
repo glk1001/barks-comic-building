@@ -42,6 +42,12 @@ from it - leaves the same things behind as one given outlines, and `--follow-thr
 them into step the same way. There is no first step for it, and so no copy of the segments
 as they were: the tags step says how the panels changed, as it pairs the panel tags' old
 boxes with the new ones, and stops there if a panel is nowhere on the page.
+
+**A one-pager** is given outlines on its own page, but is tagged and built as a page of
+the "All One-Pagers" collection: its panel tags are under its collection page, and it is
+in no comic but the collection's. So the follow-through's tags, build and Jev steps are
+run for the collection page; the tags step renumbers the OCR, which is kept under the
+one-pager's own page, there.
 """
 
 import json
@@ -54,8 +60,13 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE
+from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE, STR_TITLE_TO_ENUM, Titles
 from barks_fantagraphics.comic_book import get_page_str
+from barks_fantagraphics.comic_book_info import (
+    ONE_PAGER_COLLECTION_VOLUME,
+    ONE_PAGERS,
+    get_one_pager_collection_slot,
+)
 from barks_fantagraphics.comics_database import ComicsDatabase
 from barks_fantagraphics.comics_helpers import get_title_from_volume_page
 from comic_utils.common_typer_options import LogLevelArg
@@ -239,6 +250,49 @@ def _uv_run(project: Path, *args: str) -> tuple[str, ...]:
     return ("uv", "run", "--project", str(project), *args)
 
 
+@dataclass(frozen=True, slots=True)
+class TaggedPage:
+    """Where a page's panel tags are, and the comic it is built in.
+
+    Attributes:
+        volume: The volume its panel tags are kept under.
+        page_str: Its page number there, zero-padded.
+        title: The title it is built in, or empty if none is.
+
+    """
+
+    volume: int
+    page_str: str
+    title: str
+
+
+def get_tagged_page(volume: int, page_str: str, title: str) -> TaggedPage:
+    """Return where a page's panel tags are and the comic it is built in.
+
+    That is the page itself and its title, but for a one-pager: it is tagged under its page
+    in the "All One-Pagers" collection, and built only as part of that collection.
+
+    Args:
+        volume: The Fantagraphics volume.
+        page_str: The page's number in the volume, zero-padded.
+        title: The title that owns the page, or empty if none does.
+
+    Returns:
+        Where its tags are and what it is built in.
+
+    """
+    title_enum = STR_TITLE_TO_ENUM.get(title)
+    if title_enum is not None and title_enum in ONE_PAGERS:
+        slot = get_one_pager_collection_slot(title_enum)
+        if slot is not None:
+            return TaggedPage(
+                ONE_PAGER_COLLECTION_VOLUME,
+                get_page_str(slot),
+                ENUM_TO_STR_TITLE[Titles.ALL_ONE_PAGERS],
+            )
+    return TaggedPage(volume, page_str, title)
+
+
 def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinct.
     volume: int,
     page_str: str,
@@ -254,9 +308,9 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     """List the commands that bring everything into step with a page's new panels.
 
     Args:
-        volume: The Fantagraphics volume.
-        page_str: The page's number in the volume, zero-padded.
-        title: The title that owns the page, or empty if none does.
+        volume: The volume the page's panel tags are kept under (see `get_tagged_page`).
+        page_str: The page's number there, zero-padded.
+        title: The title the page is built in, or empty if none is.
         repos: Where the repositories are.
         is_renumbered: Whether the page's panels were renumbered, or None if that is not
             known because the page was not given its outlines by this command.
@@ -712,10 +766,16 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
             return 1
 
     title, _comic_page = get_title_from_volume_page(comics_database, page.volume, page.page_str)
+    tagged = get_tagged_page(page.volume, page.page_str, title)
+    if tagged.volume != page.volume:
+        print(
+            f'"{title}" is a one-pager: it is tagged as Vol. {tagged.volume} page'
+            f' {tagged.page_str} and built in "{tagged.title}".'
+        )
     steps = get_follow_through_steps(
-        page.volume,
-        page.page_str,
-        title,
+        tagged.volume,
+        tagged.page_str,
+        tagged.title,
         Repos.beside(_own_repo()),
         is_renumbered=None if changes is None else changes.is_renumbered,
         jev=jev,

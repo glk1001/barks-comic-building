@@ -8,6 +8,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from barks_fantagraphics.barks_titles import ENUM_TO_STR_TITLE
+from barks_fantagraphics.comic_book_info import (
+    ONE_PAGER_COLLECTION_VOLUME,
+    get_located_one_pagers,
+    get_one_pager_collection_slot,
+    get_one_pager_fanta_vol_and_page,
+)
 from comic_utils.panel_override_files import PanelOverrideFiles
 from comic_utils.panel_segmentation import get_outline_box
 from PIL import Image, ImageDraw
@@ -24,10 +31,12 @@ from barks_comic_building.restore.outline_page import (
     OutlinedPage,
     Repos,
     Step,
+    TaggedPage,
     get_before_file,
     get_follow_through_override,
     get_follow_through_steps,
     get_panel_changes,
+    get_tagged_page,
     keep_before_copy,
     run_steps,
 )
@@ -673,3 +682,41 @@ class TestTheSecondStep:
 
         assert ran == []
         assert "has no outlines, and the page has no bounds override" in capsys.readouterr().out
+
+
+class TestGetTaggedPage:
+    def test_a_story_page_is_tagged_and_built_as_itself(self) -> None:
+        assert get_tagged_page(4, "171", "The Peaceful Hills") == TaggedPage(
+            4, "171", "The Peaceful Hills"
+        )
+
+    def test_a_page_no_title_owns_is_left_as_it_is(self) -> None:
+        assert get_tagged_page(1, "250", "") == TaggedPage(1, "250", "")
+
+    def test_a_one_pager_is_tagged_and_built_in_the_collection(self) -> None:
+        one_pager = get_located_one_pagers()[0]
+        slot = get_one_pager_collection_slot(one_pager)
+        volume, page = get_one_pager_fanta_vol_and_page(one_pager)
+        assert slot is not None
+        assert volume is not None
+        assert page is not None
+
+        tagged = get_tagged_page(volume, f"{page:03d}", ENUM_TO_STR_TITLE[one_pager])
+
+        assert tagged == TaggedPage(ONE_PAGER_COLLECTION_VOLUME, f"{slot:03d}", "All One-Pagers")
+
+    def test_the_steps_for_a_one_pager_name_its_collection_page(self, repos: Repos) -> None:
+        tagged = TaggedPage(ONE_PAGER_COLLECTION_VOLUME, "504", "All One-Pagers")
+
+        steps = get_follow_through_steps(
+            tagged.volume, tagged.page_str, tagged.title, repos, is_renumbered=False, jev=True
+        )
+
+        by_name = {step.name: step.argv for step in steps if step.name != STEP_JEV}
+        tags = by_name[STEP_TAGS]
+        assert tags[tags.index("--volume") + 1] == "1"
+        assert tags[tags.index("--page") + 1] == "504"
+        assert by_name[STEP_BUILD][-1] == "All One-Pagers"
+        for jev in (step.argv for step in steps if step.name == STEP_JEV):
+            assert jev[jev.index("--title") + 1] == "All One-Pagers"
+            assert jev[jev.index("--page") + 1] == "504"

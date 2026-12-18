@@ -36,6 +36,12 @@ take minutes. The first that fails stops the rest. Every one is safe to run agai
 answer to a failure is to put it right and run `--follow-through` again. Nothing is
 committed anywhere: the last thing printed is what was changed in the repositories that
 are under git.
+
+**A page given new bounds by hand** - an `NNN.jpg` bounds override, its segments made again
+from it - leaves the same things behind as one given outlines, and `--follow-through` brings
+them into step the same way. There is no first step for it, and so no copy of the segments
+as they were: the tags step says how the panels changed, as it pairs the panel tags' old
+boxes with the new ones, and stops there if a panel is nowhere on the page.
 """
 
 import json
@@ -283,7 +289,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     elif is_renumbered is None:
         no_search = (
             "not known whether panels were renumbered, as this command did not make the"
-            " page's outlines: add --search-index to run it"
+            " page's panels: add --search-index to run it"
         )
     else:
         no_search = "no panel was renumbered"
@@ -547,6 +553,28 @@ def _find_outlined_page(
     )
 
 
+def get_follow_through_override(page: OutlinedPage, segments: dict[str, Any] | None) -> Path | None:
+    """Return the override that gave a page the panels the follow-through brings into step.
+
+    That is the page's outlines override if its segments have outlines, which this command
+    made. Otherwise it is the page's bounds override: boxes drawn by hand on a copy of the
+    page, which change its panels as much as outlines can and leave the same things behind.
+
+    Args:
+        page: The page.
+        segments: The page's segments, or None if it has none.
+
+    Returns:
+        The override, or None if the page has neither, and there is nothing to follow.
+
+    """
+    if _has_outlines(segments):
+        return page.outlines_file
+    if segments is not None and page.bounds_file.is_file():
+        return page.bounds_file
+    return None
+
+
 def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
     page: OutlinedPage,
     work_dir: Path,
@@ -648,26 +676,31 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
 ) -> int:
     """Do the second step: bring everything that used the page's old panels into step."""
     segments = _read_segments(page.segments_file)
-    if not _has_outlines(segments):
+    override = get_follow_through_override(page, segments)
+    if segments is None or override is None:
         print(
-            f'"{page.segments_file}" has no outlines. Give the page outlines first:'
-            f" run this without --follow-through, with --panels."
+            f'"{page.segments_file}" has no outlines, and the page has no bounds override.'
+            f" Give the page outlines first: run this without --follow-through, with"
+            f' --panels. Or give it new bounds, as "{page.bounds_file}", and make its'
+            f" segments again."
         )
         return 1
-    assert segments is not None
-    if page.outlines_file.is_file() and (
-        page.outlines_file.stat().st_mtime > page.segments_file.stat().st_mtime
-    ):
+    if override.is_file() and override.stat().st_mtime > page.segments_file.stat().st_mtime:
         print(
-            f'"{page.outlines_file}" is newer than "{page.segments_file}": make the'
+            f'"{override}" is newer than "{page.segments_file}": make the'
             f" segments again first, with just panels {page.volume} -p"
             f" {int(page.page_str)} --force."
         )
         return 1
 
-    before = _read_segments(page.before_file)
+    before = _read_segments(page.before_file) if override == page.outlines_file else None
     changes = None if before is None else get_panel_changes(before["panels"], segments["panels"])
-    if changes is None:
+    if override == page.bounds_file:
+        print(
+            "The page has new bounds. How its panels changed is said by the tags step, which"
+            " pairs the panel tags' old boxes with the new ones."
+        )
+    elif changes is None:
         print("How the panels changed is not known: this command did not make the outlines.")
     else:
         print(changes.describe())
@@ -726,7 +759,8 @@ def main(  # noqa: PLR0913
     ),
     follow_through: bool = typer.Option(
         default=False,
-        help="Second step: bring the panel tags, OCR, built comic, reader and wiki into step.",
+        help="Second step: bring the panel tags, OCR, built comic, reader and wiki into step,"
+        " for a page given outlines or new bounds.",
     ),
     jev: bool = typer.Option(
         default=False, help="Second step: also ask Jev again about the page. It is billed."

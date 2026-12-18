@@ -3,7 +3,9 @@
 # ruff: noqa: PLR2004
 
 import json
+import os
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from comic_utils.panel_override_files import PanelOverrideFiles
@@ -23,11 +25,15 @@ from barks_comic_building.restore.outline_page import (
     Repos,
     Step,
     get_before_file,
+    get_follow_through_override,
     get_follow_through_steps,
     get_panel_changes,
     keep_before_copy,
     run_steps,
 )
+
+if TYPE_CHECKING:
+    from barks_fantagraphics.comics_database import ComicsDatabase
 
 # A page of two rows. Its bottom row was read as two panels: an L-shaped one, whose box
 # holds an inset, and the panel to its right.
@@ -535,3 +541,135 @@ class TestTheFirstStep:
         monkeypatch.setattr(outline_module, "run_command", lambda _step: 2)
 
         assert self._trace(page) == 2
+
+
+class TestTheSecondStep:
+    """What the follow-through takes as a page whose panels changed."""
+
+    BOXES = {"size": list(PAGE_SIZE), "panels": [[20, 20, 361, 121], [20, 160, 181, 121]]}  # noqa: RUF012
+    WITH_OUTLINES = {  # noqa: RUF012
+        **BOXES,
+        "outlines": [L_SHAPE, IN_THE_CORNER],
+    }
+
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> OutlinedPage:
+        override_files = PanelOverrideFiles(tmp_path / "fixes" / "bounded", "171")
+        override_files.bounded_dir.mkdir(parents=True)
+        segments_file = tmp_path / "segments" / "171.json"
+        segments_file.parent.mkdir()
+        return OutlinedPage(
+            4,
+            "171",
+            tmp_path / "restored" / "171.png",
+            override_files,
+            segments_file,
+            get_before_file(tmp_path / "work", 4, "171"),
+        )
+
+    @pytest.fixture
+    def ran(self, monkeypatch: pytest.MonkeyPatch) -> list[Step]:
+        """Stand in for the commands, and for the title that owns the page."""
+        steps: list[Step] = []
+
+        def run(step: Step) -> int:
+            steps.append(step)
+            return 0
+
+        monkeypatch.setattr(outline_module, "run_command", run)
+        monkeypatch.setattr(
+            outline_module, "get_title_from_volume_page", lambda *_args: ("A Title", None)
+        )
+        return steps
+
+    @staticmethod
+    def _write(file: Path, content: bytes | str, mtime: float) -> None:
+        if isinstance(content, bytes):
+            file.write_bytes(content)
+        else:
+            file.write_text(content)
+        os.utime(file, (mtime, mtime))
+
+    @staticmethod
+    def _follow_through(page: OutlinedPage) -> int:
+        return outline_module._follow_through(  # noqa: SLF001
+            # Only the title is looked up with it, and that is stood in for.
+            cast("ComicsDatabase", None),
+            page,
+            jev=False,
+            search_index=False,
+            figures_checked=False,
+            skip=frozenset(),
+            dry_run=True,
+        )
+
+    def test_a_page_with_outlines_is_followed_from_its_outlines(self, page: OutlinedPage) -> None:
+        page.segments_file.write_text(json.dumps(self.WITH_OUTLINES))
+        page.bounds_file.write_bytes(b"a jpg")
+
+        override = get_follow_through_override(page, self.WITH_OUTLINES)
+
+        assert override == page.outlines_file
+
+    def test_a_page_given_new_bounds_is_followed_from_them(self, page: OutlinedPage) -> None:
+        page.bounds_file.write_bytes(b"a jpg")
+
+        assert get_follow_through_override(page, self.BOXES) == page.bounds_file
+
+    def test_a_page_with_neither_has_nothing_to_follow(self, page: OutlinedPage) -> None:
+        assert get_follow_through_override(page, self.BOXES) is None
+        page.bounds_file.write_bytes(b"a jpg")
+        assert get_follow_through_override(page, None) is None
+
+    def test_a_re_bounded_page_is_brought_into_step(
+        self, page: OutlinedPage, ran: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._write(page.bounds_file, b"a jpg", 1_000)
+        self._write(page.segments_file, json.dumps(self.BOXES), 2_000)
+
+        assert self._follow_through(page) == 0
+
+        # A dry run runs only the tags step's reporting form, which says how panels changed.
+        assert [step.name for step in ran] == [STEP_TAGS]
+        assert "--write" not in ran[0].argv
+        out = capsys.readouterr().out
+        assert "The page has new bounds." in out
+        assert "not known whether panels were renumbered" in out
+
+    def test_a_before_copy_from_an_old_trace_does_not_speak_for_new_bounds(
+        self, page: OutlinedPage, ran: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # Kept when the page was once traced: three panels, of which the new bounds keep
+        # none where it was. Read as the page's "before", it would stop everything.
+        page.before_file.parent.mkdir(parents=True)
+        page.before_file.write_text(
+            json.dumps({"size": list(PAGE_SIZE), "panels": [[300, 400, 90, 90]] * 3})
+        )
+        self._write(page.bounds_file, b"a jpg", 1_000)
+        self._write(page.segments_file, json.dumps(self.BOXES), 2_000)
+
+        assert self._follow_through(page) == 0
+
+        assert ran
+        assert "GONE" not in capsys.readouterr().out
+
+    def test_new_bounds_newer_than_the_segments_stop_it(
+        self, page: OutlinedPage, ran: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._write(page.segments_file, json.dumps(self.BOXES), 1_000)
+        self._write(page.bounds_file, b"a jpg", 2_000)
+
+        assert self._follow_through(page) == 1
+
+        assert ran == []
+        assert "is newer than" in capsys.readouterr().out
+
+    def test_a_page_with_neither_outlines_nor_new_bounds_is_refused(
+        self, page: OutlinedPage, ran: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        page.segments_file.write_text(json.dumps(self.BOXES))
+
+        assert self._follow_through(page) == 1
+
+        assert ran == []
+        assert "has no outlines, and the page has no bounds override" in capsys.readouterr().out

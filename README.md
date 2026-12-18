@@ -216,6 +216,12 @@ is how the second step knows whether panels were renumbered.
 The second step runs these in order, printing each command first and stopping at the first that
 fails. Every one is safe to run again.
 
+A page given **new bounds by hand** instead (an `NNN.jpg` in `bounded/`, its segments made again
+with `just panels`) leaves the same things behind, and `just outline-page V P --follow-through`
+brings them into step too. It has no first step, so no copy of the segments as they were: the
+`tags` step says how the panels changed, as it pairs the tags' old boxes with the new ones. A
+page that is to stay as boxes still has to be taken off the list with `just outline-no`.
+
 | Step | What it does | Where |
 |---|---|---|
 | `tags` | moves the panel tags onto the new boxes; where panels were renumbered, renumbers the page's OCR groups and page capture | `barks-ocr` |

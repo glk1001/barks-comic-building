@@ -18,7 +18,11 @@ from barks_fantagraphics.comic_book_info import (
     get_one_pager_fanta_vol_and_page,
 )
 from comic_utils.panel_override_files import PanelOverrideFiles
-from comic_utils.panel_segmentation import get_outline_box
+from comic_utils.panel_segmentation import (
+    get_outline_box,
+    order_panel_outlines,
+    read_panel_order_override,
+)
 from PIL import Image, ImageDraw
 
 from barks_comic_building.restore import outline_page as outline_module
@@ -482,12 +486,14 @@ class TestTheFirstStep:
 
         def make_segments(step: Step) -> int:
             ran.append(step)
-            outlines = json.loads(page.outlines_file.read_text())
-            segments = {
-                "size": list(PAGE_SIZE),
-                "panels": [get_outline_box(outline) for outline in outlines],
-                "outlines": outlines,
-            }
+            # Numbered as the panel bounds command numbers them: in the page's own order,
+            # if it has one.
+            order_file = page.panel_order_file
+            boxes, outlines = order_panel_outlines(
+                json.loads(page.outlines_file.read_text()),
+                read_panel_order_override(order_file) if order_file.is_file() else None,
+            )
+            segments = {"size": list(PAGE_SIZE), "panels": boxes, "outlines": outlines}
             page.segments_file.write_text(json.dumps(segments))
             return 0
 
@@ -618,6 +624,67 @@ class TestTheFirstStep:
         monkeypatch.setattr(outline_module, "run_command", lambda _step: 2)
 
         assert self._trace(page) == 2
+
+    # The corner panel is read second, as the L's box starts at the same corner: an order
+    # file numbers it first, as an inset read before the panel it sits in would be.
+    IN_THE_CORNER_FIRST = "[2, 1]"
+
+    def test_a_dry_run_numbers_the_panels_in_the_pages_own_order(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        page.panel_order_file.write_text(self.IN_THE_CORNER_FIRST)
+
+        assert self._trace(page, dry_run=True) == 0
+
+        assert bounds_command == []
+        out = capsys.readouterr().out
+        assert f'Numbered in the page\'s own order, from "{page.panel_order_file}": 2, 1.' in out
+        assert "1 -> 2 panels: new>1 1>2. New: 1." in out
+
+    def test_the_segments_are_made_in_the_pages_own_order_and_so_is_what_is_said(
+        self, page: OutlinedPage, bounds_command: list[Step], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        page.panel_order_file.write_text(self.IN_THE_CORNER_FIRST)
+
+        assert self._trace(page) == 0
+
+        assert bounds_command
+        # The outlines stay in reading order, the L first: the order file renumbers them.
+        l_shape, in_the_corner = json.loads(page.outlines_file.read_text())
+        assert get_outline_box(in_the_corner)[1] > get_outline_box(l_shape)[1]
+        assert json.loads(page.segments_file.read_text())["panels"] == [
+            get_outline_box(in_the_corner),
+            get_outline_box(l_shape),
+        ]
+        assert "1 -> 2 panels: new>1 1>2. New: 1." in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            pytest.param("[1, 2, 3]", id="more panels than traced"),
+            pytest.param("[1, 1]", id="a panel twice"),
+            pytest.param('{"order": [2, 1]}', id="not a list"),
+            pytest.param("[2, 1", id="not JSON"),
+        ],
+    )
+    def test_an_order_that_does_not_fit_stops_before_anything_is_written(
+        self,
+        page: OutlinedPage,
+        bounds_command: list[Step],
+        capsys: pytest.CaptureFixture[str],
+        order: str,
+    ) -> None:
+        page.panel_order_file.write_text(order)
+
+        assert self._trace(page) == 1
+
+        assert not page.outlines_file.exists()
+        assert not page.before_file.exists()
+        assert bounds_command == []
+        assert json.loads(page.segments_file.read_text()) == L_BOX_ONLY
+        assert page.tags_root is not None
+        assert len(read_list(page.tags_root / RANKED_LIST_FILE)) == 3
+        assert f'The page\'s panel order, "{page.panel_order_file}"' in capsys.readouterr().out
 
 
 class TestTheSecondStep:

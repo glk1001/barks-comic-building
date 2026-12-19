@@ -17,6 +17,11 @@ are new. Nothing but the page's own override and segments is touched, and its ro
 list of pages that may want outlines, which it leaves (see `outline_survey`). Look at the result
 with `barks-show-panel-bounds`.
 
+A page whose panels are not read in the order their places give - an inset read before
+the panel it sits in - is numbered by hand, by an `NNN-panel-order.json` beside its
+outlines, and its segments are made in that order. The first step says how the panels
+changed in it too, its dry run included, and writes nothing if it does not fit the trace.
+
 **The second step**, `--follow-through`, is run once the outlines are right:
 
 1. the panel tags are moved onto the new boxes, and where panels were renumbered the
@@ -77,10 +82,12 @@ from comic_utils.common_typer_options import LogLevelArg
 from comic_utils.panel_override_files import PanelOverrideFiles
 from comic_utils.panel_segmentation import (
     RawPanel,
+    apply_panel_order_override,
     find_absorbing_panels,
     get_outline_box,
     get_panel_outlines,
     match_panels,
+    read_panel_order_override,
 )
 from loguru import logger
 
@@ -604,6 +611,69 @@ class OutlinedPage:
         """The page's bounds override, which it may not have as well as outlines."""
         return self.override_files.bounds_file
 
+    @property
+    def panel_order_file(self) -> Path:
+        """The page's hand-chosen panel order, which its segments are numbered in."""
+        return self.override_files.panel_order_file
+
+
+def read_panel_order(page: OutlinedPage, panels: int) -> list[int] | None:
+    """Return the order a page's panels are numbered in by hand, if it has one.
+
+    The segments made from the outlines are numbered in it, so what is said about how the
+    panels changed has to be too. An order that does not fit the trace would only fail
+    when the segments are made, after the outlines were written: it is checked first.
+
+    Args:
+        page: The page.
+        panels: How many panels the page is traced as having.
+
+    Returns:
+        The 1-based panel numbers, as reading order gives them, in the order they are to
+        be numbered; or None if the page has no panel order file.
+
+    Raises:
+        ValueError: The file is not a list of the numbers 1 to `panels`, each once.
+
+    """
+    order_file = page.panel_order_file
+    if not order_file.is_file():
+        return None
+
+    try:
+        order = read_panel_order_override(order_file)
+    except ValueError as e:
+        msg = f'The page\'s panel order, "{order_file}", cannot be read: {e}'
+        raise ValueError(msg) from e
+    if sorted(order) != list(range(1, panels + 1)):
+        msg = (
+            f'The page\'s panel order, "{order_file}", is {order}: that does not number'
+            f" {panels} panels, each once. Correct it, or move it out of the directory."
+        )
+        raise ValueError(msg)
+    return order
+
+
+def get_traced_panels(
+    outlines: Sequence[Sequence[Sequence[int]]], panel_order: Sequence[int] | None
+) -> list[RawPanel]:
+    """Return the boxes of a trace, numbered as the segments made from it would be.
+
+    For a dry run, which makes no segments: making them applies the page's own order.
+
+    Args:
+        outlines: The traced outlines, in reading order.
+        panel_order: The page's own order (see `read_panel_order`), or None.
+
+    Returns:
+        Each outline's box, in the order the segments would number them.
+
+    """
+    boxes: list[RawPanel] = [get_outline_box(outline) for outline in outlines]
+    if panel_order is None:
+        return boxes
+    return list(apply_panel_order_override(boxes, panel_order))
+
 
 def _find_outlined_page(
     comics_database: ComicsDatabase, titles: list[str], volume: int, page_str: str, work_dir: Path
@@ -833,6 +903,11 @@ def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
             f" outlines have been looked at."
         )
         return 1
+    try:
+        panel_order = read_panel_order(page, panels)
+    except ValueError as e:
+        print(str(e))
+        return 1
 
     before = (
         _read_segments(page.segments_file)
@@ -852,9 +927,13 @@ def _trace(  # noqa: PLR0913 -- the first step's inputs, all distinct.
         print(str(e))
         return 1
 
+    if panel_order is not None:
+        print(
+            f'Numbered in the page\'s own order, from "{page.panel_order_file}":'
+            f" {', '.join(str(number) for number in panel_order)}."
+        )
     if dry_run:
-        # As traced: the segments are not made, so their order override is not applied.
-        new_panels: list[RawPanel] = [get_outline_box(outline) for outline in outlines]
+        new_panels = get_traced_panels(outlines, panel_order)
         print("\nDry run: nothing was written. As traced:")
     else:
         step = Step(

@@ -215,6 +215,12 @@ as `trace-outlines` does, and stops before writing anything if the page still ha
 It keeps the segments as they were under the restore work directory, in `outline-page/`, which
 is how the second step knows whether panels were renumbered.
 
+Where reading order numbers the panels wrongly - an inset read before the panel it sits in,
+which the trace puts second because the bigger panel's box starts at the same corner - put an
+`NNN-panel-order.json` in `bounded/` first, e.g. `[2, 1, 3, 4, 5, 6]`. The segments are made in
+that order, and the first step says how the panels changed in it, the dry run too. It writes
+nothing if the order does not number the `--panels` it was given.
+
 The second step runs these in order, printing each command first and stopping at the first that
 fails. Every one is safe to run again.
 

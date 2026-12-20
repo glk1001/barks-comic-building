@@ -40,6 +40,7 @@ from barks_comic_building.restore.outline_page import (
     StillOwed,
     TaggedPage,
     count_panels_without_scores,
+    find_out_of_step_pages,
     get_before_file,
     get_follow_through_override,
     get_follow_through_steps,
@@ -138,6 +139,7 @@ def _steps(  # noqa: PLR0913 -- the options of the function under test.
     search_index: bool = False,
     figures_checked: bool = False,
     skip: frozenset[str] = frozenset(),
+    jev_held_for: tuple[str, ...] = (),
 ) -> list[Step]:
     return get_follow_through_steps(
         9,
@@ -149,6 +151,7 @@ def _steps(  # noqa: PLR0913 -- the options of the function under test.
         search_index=search_index,
         figures_checked=figures_checked,
         skip=skip,
+        jev_held_for=jev_held_for,
     )
 
 
@@ -176,6 +179,23 @@ class TestGetFollowThroughSteps:
         assert _to_run(_steps(repos, jev=True)).count(STEP_JEV) == 2
 
         not_run = [step for step in _steps(repos) if step.name == STEP_JEV]
+        assert all("billed" in step.skipped_because for step in not_run)
+
+    def test_jev_is_held_back_while_another_page_of_the_title_is_out_of_step(
+        self, repos: Repos
+    ) -> None:
+        steps = _steps(repos, jev=True, jev_held_for=("074", "081"))
+
+        not_run = [step for step in steps if step.name == STEP_JEV]
+        assert len(not_run) == 2
+        assert all(step.skipped_because.startswith("held back") for step in not_run)
+        assert all("074, 081" in step.skipped_because for step in not_run)
+        # Everything else runs as it would.
+        assert _to_run(steps) == _to_run(_steps(repos))
+
+    def test_jev_not_asked_for_is_not_run_for_that_reason_alone(self, repos: Repos) -> None:
+        not_run = [s for s in _steps(repos, jev_held_for=("074",)) if s.name == STEP_JEV]
+
         assert all("billed" in step.skipped_because for step in not_run)
 
     def test_each_command_names_the_one_page(self, repos: Repos) -> None:
@@ -978,6 +998,28 @@ class TestStillToDo:
         assert 'barks-ocr-panel-things jev --title "All One-Pagers" --page 504' in todo
         assert "--force" not in todo.splitlines()[1]
 
+    def test_held_back_jev_says_which_pages_to_follow_through_and_then_asks_with_force(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        owed = replace(self.NOTHING, without_scores=2, jev_held_for=("120", "126"))
+
+        (todo,) = get_still_to_do(page, self.TAGGED, repos, owed)
+
+        lines = todo.splitlines()
+        assert lines[0].startswith("Jev was held back: the panel tags of page 120, 126")
+        assert lines[1:3] == [
+            "  just outline-page 6 120 --follow-through",
+            "  just outline-page 6 126 --follow-through",
+        ]
+        assert lines[3].endswith(
+            'barks-ocr-panel-tags jev --title "Donald of the Coast Guard" --page 124 --force'
+        )
+        assert lines[4].endswith(
+            'barks-ocr-panel-things jev --title "Donald of the Coast Guard" --page 124 --force'
+        )
+        # Asking with --force covers the panels with no scores: they are not said twice.
+        assert "have no Jev scores" not in todo
+
     def test_a_page_no_title_owns_is_not_put_to_jev(self, page: OutlinedPage, repos: Repos) -> None:
         tagged = TaggedPage(6, "124", "")
 
@@ -1101,3 +1143,44 @@ class TestGetTaggedPage:
         for jev in (step.argv for step in steps if step.name == STEP_JEV):
             assert jev[jev.index("--title") + 1] == "All One-Pagers"
             assert jev[jev.index("--page") + 1] == "504"
+
+
+class TestFindOutOfStepPages:
+    """Which other pages of a title would stop Jev when it rebuilds the title's sheet."""
+
+    BOXES = [[20, 20, 361, 121], [20, 160, 181, 121]]  # noqa: RUF012
+
+    def _page(
+        self, tmp_path: Path, page_str: str, tag_boxes: list[list[int]] | None
+    ) -> tuple[Path, Path]:
+        segments_file = tmp_path / "segments" / f"{page_str}.json"
+        segments_file.parent.mkdir(exist_ok=True)
+        segments_file.write_text(json.dumps({"size": list(PAGE_SIZE), "panels": self.BOXES}))
+        tags_file = tmp_path / "tags" / f"{page_str}.json"
+        tags_file.parent.mkdir(exist_ok=True)
+        if tag_boxes is not None:
+            panels = [{"index": i, "box": box, "tags": {}} for i, box in enumerate(tag_boxes, 1)]
+            tags_file.write_text(json.dumps({"panels": panels}))
+        return segments_file, tags_file
+
+    def test_pages_whose_tags_are_on_other_boxes_are_out_of_step(self, tmp_path: Path) -> None:
+        moved = [self.BOXES[0], [20, 160, 200, 121]]
+        title_files = [
+            self._page(tmp_path, "120", self.BOXES),
+            self._page(tmp_path, "121", moved),
+            self._page(tmp_path, "122", None),
+            self._page(tmp_path, "123", [self.BOXES[0]]),
+        ]
+
+        assert find_out_of_step_pages(title_files, tmp_path / "elsewhere.json") == ["121", "123"]
+
+    def test_the_page_being_followed_through_is_left_out(self, tmp_path: Path) -> None:
+        own = self._page(tmp_path, "124", [self.BOXES[0]])
+
+        assert find_out_of_step_pages([own], own[0]) == []
+
+    def test_a_page_with_tags_and_no_segments_is_out_of_step(self, tmp_path: Path) -> None:
+        segments_file, tags_file = self._page(tmp_path, "125", self.BOXES)
+        segments_file.unlink()
+
+        assert find_out_of_step_pages([(segments_file, tags_file)], tmp_path / "x.json") == ["125"]

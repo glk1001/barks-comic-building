@@ -34,7 +34,10 @@ changed in it too, its dry run included, and writes nothing if it does not fit t
    It is owed when panels were renumbered, takes minutes, and one rebuild serves any
    number of pages, so it is not done unless asked for;
 6. with `--jev`, the page's panels are put to Jev again, as its scores were measured on
-   crops by box. That is billed, so it is not done unless asked for.
+   crops by box. That is billed, so it is not done unless asked for. Jev rebuilds the
+   contact sheet of the page's whole title, and stops at another page of it whose panel
+   tags are out of step - one given new panels and not yet followed through - so while
+   there is one, Jev is held back and the end says what to run.
 
 Each is a command that could be typed by hand and is printed before it is run. The two
 that can find something wrong come first and take seconds; the build and the search index
@@ -76,6 +79,7 @@ from barks_fantagraphics.comic_book_info import (
     ONE_PAGERS,
     get_one_pager_collection_slot,
 )
+from barks_fantagraphics.comics_consts import PageType
 from barks_fantagraphics.comics_database import ComicsDatabase
 from barks_fantagraphics.comics_helpers import get_title_from_volume_page
 from comic_utils.common_typer_options import LogLevelArg
@@ -322,6 +326,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     search_index: bool = False,
     figures_checked: bool = False,
     skip: frozenset[str] = frozenset(),
+    jev_held_for: Sequence[str] = (),
 ) -> list[Step]:
     """List the commands that bring everything into step with a page's new panels.
 
@@ -339,6 +344,8 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
         figures_checked: The wiki's figures that named a renumbered panel have been
             corrected, so its index is to be rebuilt without stopping for them.
         skip: The names of steps to leave out.
+        jev_held_for: Other pages of the title whose panel tags are out of step with their
+            segments (see `find_out_of_step_pages`). Jev stops at them, so it is held back.
 
     Returns:
         The steps in the order to run them: the quick ones that can stop the rest come
@@ -348,6 +355,14 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     page = str(int(page_str))
     no_title = "" if title else "no title owns this page"
     not_asked = "it is billed: add --jev to run it"
+    held = (
+        f"held back: the panel tags of page {', '.join(jev_held_for)} of the title are out"
+        f" of step with its segments, and Jev stops at them when it rebuilds the title's"
+        f" contact sheet. Follow them through first: what to run is said at the end"
+        if jev_held_for
+        else ""
+    )
+    jev_skipped_because = no_title or (held if jev else not_asked)
 
     if search_index:
         no_search = ""
@@ -431,7 +446,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
                 "--force",
             ),
             repos.ocr,
-            no_title or ("" if jev else not_asked),
+            jev_skipped_because,
         ),
         Step(
             STEP_JEV,
@@ -447,7 +462,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
                 "--force",
             ),
             repos.ocr,
-            no_title or ("" if jev else not_asked),
+            jev_skipped_because,
         ),
     ]
 
@@ -753,6 +768,67 @@ def _read_tag_panels(tags_file: Path | None) -> list[dict[str, Any]] | None:
     return json.loads(tags_file.read_text())["panels"]
 
 
+def get_title_tag_files(
+    comics_database: ComicsDatabase, title: str, tags_root: Path
+) -> list[tuple[Path, Path]]:
+    """Return each body page of a title's segments file and panel tags file.
+
+    Found as `barks-ocr-panel-tags` finds them when it rebuilds a title's contact sheet, so
+    that `find_out_of_step_pages` sees the pages it will read.
+
+    Args:
+        comics_database: The comics database.
+        title: The title.
+        tags_root: Where the panel tags are kept.
+
+    Returns:
+        A segments file and a tags file per body page, in story order. Either need not exist.
+
+    """
+    comic = comics_database.get_comic_book(title)
+    volume_dir = tags_root / comics_database.get_fantagraphics_volume_title(
+        comics_database.get_fanta_volume_int(title)
+    )
+    return [
+        (segments_file, volume_dir / segments_file.name)
+        for segments_file in comic.get_srce_panel_segments_files([PageType.BODY])
+    ]
+
+
+def _is_same_file(a: Path, b: Path) -> bool:
+    return a == b or (a.exists() and b.exists() and a.samefile(b))
+
+
+def find_out_of_step_pages(
+    title_files: Sequence[tuple[Path, Path]], own_segments_file: Path
+) -> list[str]:
+    """Return the other pages of a title whose panel tags are out of step with its segments.
+
+    Jev scores a page and then rebuilds the contact sheet of its whole title, which reads
+    every page's tags and stops at the first whose boxes are not its segments' boxes: a page
+    given new panels whose follow-through has not been run. The page being followed through
+    is left out, as its own tags step brings it into step before Jev is asked.
+
+    Args:
+        title_files: Each page's segments file and tags file (see `get_title_tag_files`).
+        own_segments_file: The segments file of the page being followed through.
+
+    Returns:
+        The out-of-step pages' numbers, as their files name them. A page with no tags file
+        is in step: the sheet makes its rows from the segments.
+
+    """
+    out_of_step = []
+    for segments_file, tags_file in title_files:
+        if _is_same_file(segments_file, own_segments_file) or not tags_file.is_file():
+            continue
+        tag_panels = _read_tag_panels(tags_file) or []
+        segments = _read_segments(segments_file)
+        if segments is None or [panel["box"] for panel in tag_panels] != segments["panels"]:
+            out_of_step.append(segments_file.stem)
+    return out_of_step
+
+
 def get_tags_changes(tags_file: Path | None, new_panels: Sequence[RawPanel]) -> PanelChanges | None:
     """Work out how a page's panels changed from its panel tags' boxes.
 
@@ -808,6 +884,8 @@ class StillOwed:
         without_scores: How many of its panels Jev has not scored.
         is_renumbered: Whether its panels were renumbered, or None if that is not known.
         search_index: The search index was rebuilt in this run.
+        jev_held_for: The other pages of its title whose panel tags are out of step, for
+            which Jev, asked for, was held back.
 
     """
 
@@ -816,6 +894,29 @@ class StillOwed:
     without_scores: int
     is_renumbered: bool | None
     search_index: bool
+    jev_held_for: tuple[str, ...] = ()
+
+
+def _jev_commands(repos: Repos, tagged: TaggedPage, *, force: bool) -> list[str]:
+    """Return the two commands that ask Jev about a page, as they could be typed."""
+    return [
+        Step(
+            STEP_JEV,
+            "",
+            _uv_run(
+                repos.ocr,
+                tool,
+                "jev",
+                "--title",
+                tagged.title,
+                "--page",
+                str(int(tagged.page_str)),
+                *(("--force",) if force else ()),
+            ),
+            repos.ocr,
+        ).command
+        for tool in ("barks-ocr-panel-tags", "barks-ocr-panel-things")
+    ]
 
 
 def get_still_to_do(
@@ -840,28 +941,25 @@ def get_still_to_do(
             " boxes, and it leaves the list:\n"
             f'  just outline-no {page.volume} {int(page.page_str)} --note "re-bounded: <why>"'
         )
-    if owed.without_scores and tagged.title:
+    if owed.jev_held_for and tagged.title:
         commands = [
-            Step(
-                STEP_JEV,
-                "",
-                _uv_run(
-                    repos.ocr,
-                    tool,
-                    "jev",
-                    "--title",
-                    tagged.title,
-                    "--page",
-                    str(int(tagged.page_str)),
-                ),
-                repos.ocr,
-            ).command
-            for tool in ("barks-ocr-panel-tags", "barks-ocr-panel-things")
+            *(
+                f"just outline-page {tagged.volume} {int(page_str)} --follow-through"
+                for page_str in owed.jev_held_for
+            ),
+            *_jev_commands(repos, tagged, force=True),
         ]
+        todo.append(
+            f"Jev was held back: the panel tags of page {', '.join(owed.jev_held_for)} of"
+            f' "{tagged.title}" are out of step with its segments, and Jev stops at them.'
+            " Follow each through, then ask Jev about this page (billed):\n"
+            + "\n".join(f"  {command}" for command in commands)
+        )
+    elif owed.without_scores and tagged.title:
         todo.append(
             f"{owed.without_scores} of its panels have no Jev scores. Ask Jev about them (billed):"
             " without --force, only the panels with no scores are asked.\n"
-            + "\n".join(f"  {command}" for command in commands)
+            + "\n".join(f"  {command}" for command in _jev_commands(repos, tagged, force=False))
         )
     if not owed.search_index and owed.is_renumbered is not False:
         why = (
@@ -1058,6 +1156,17 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
         )
     repos = Repos.beside(_own_repo())
     is_renumbered = None if changes is None else changes.is_renumbered
+    # Only Jev reads the title's other pages, so only a run that asks for it looks at them.
+    jev_held_for = (
+        tuple(
+            find_out_of_step_pages(
+                get_title_tag_files(comics_database, tagged.title, page.tags_root),
+                page.segments_file,
+            )
+        )
+        if jev and tagged.title and page.tags_root is not None
+        else ()
+    )
     steps = get_follow_through_steps(
         tagged.volume,
         tagged.page_str,
@@ -1068,6 +1177,7 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
         search_index=search_index,
         figures_checked=figures_checked,
         skip=skip,
+        jev_held_for=jev_held_for,
     )
     code = run_steps(steps, run_command, dry_run=dry_run)
     if code == 0 and not dry_run:
@@ -1077,6 +1187,7 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
             without_scores=count_panels_without_scores(tags_file),
             is_renumbered=is_renumbered,
             search_index=search_index,
+            jev_held_for=jev_held_for,
         )
         _print_still_to_do(get_still_to_do(page, tagged, repos, owed))
         _print_uncommitted(comics_database, page.volume)

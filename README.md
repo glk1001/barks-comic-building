@@ -244,7 +244,7 @@ whole collection, so it takes longer than one story's.
 | `sync` | syncs the panel segments to the reader | `barks-compleat-reader` |
 | `build` | builds the page's title again, as the built comic is older than its new segments | here |
 | `search` | tags the entities again and rebuilds the search index. **Slow, so only with `--search-index`** | `barks-ocr` |
-| `jev` | asks Jev again about the page's panels, whose scores were measured on crops by box. **Billed, so only with `--jev`** | `barks-ocr` |
+| `jev` | asks Jev again about the page's panels, whose scores were measured on crops by box. **Billed, so only with `--jev`**. Held back while another page of the title has panel tags out of step with its segments (Jev's contact sheet of the title stops at it); the end of the run names the pages to follow through first | `barks-ocr` |
 
 The two steps that can find something wrong come first and take seconds; the build and the
 search index take minutes. When the wiki step stops, correct the lines it lists and run the

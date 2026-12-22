@@ -232,15 +232,25 @@ class TestBuildingTheOnePagersPage:
 
 
 class FakeViewer:
-    """Records what the viewer was asked to show, instead of opening a window."""
+    """Records what the viewer was asked to show, instead of opening a window.
+
+    The window "closes" on the page it opened on, unless `closes_on` names another.
+    """
 
     last: ClassVar[dict[str, Any]] = {}
+    closes_on: ClassVar[int | None] = None
 
     def __init__(self, **kwargs: Any) -> None:  # noqa: ANN401
         FakeViewer.last = kwargs
 
     def run(self) -> None:
         return
+
+    @property
+    def current_page(self) -> BoundsPage:
+        closes_on = FakeViewer.closes_on
+        index = self.last["start_page"] - 1 if closes_on is None else closes_on
+        return self.last["pages"][index]
 
 
 class TestWhichBuilderIsUsed:
@@ -262,9 +272,9 @@ class TestWhichBuilderIsUsed:
         assert "Vol 20, page 095" in FakeViewer.last["window_title"]
 
     def test_an_ordinary_title_still_takes_the_comic_book_route(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        page = BoundsPage("011", Image.new("RGBA", PAGE_SIZE), cast("PagePanelBoxes", None))
+        page = _bounds_page(tmp_path, "011")
         monkeypatch.setattr(spb, "_build_page_images", lambda _db, _title: [page])
         monkeypatch.setattr(spb, "PanelBoundsViewer", FakeViewer)
 
@@ -277,6 +287,59 @@ class TestWhichBuilderIsUsed:
 
         # No location suffix: an ordinary story is not staged from anywhere.
         assert FakeViewer.last["window_title"] == "Panel bounds — Frozen Gold"
+
+
+def _bounds_page(tmp_path: Path, fanta_page: str, *, with_outlines: bool = False) -> BoundsPage:
+    """Return a real page, three panels, with outlines or without."""
+    segments = write_segments(tmp_path / f"{fanta_page}.json", with_outlines=with_outlines)
+    page_boxes = TitlePanelBoxes(NO_DATABASE).get_panel_boxes(segments, fanta_page)
+    return BoundsPage(fanta_page, Image.new("RGBA", PAGE_SIZE), page_boxes)
+
+
+class TestThePanelCountIsWrittenAtTheEnd:
+    """The count is easy to forget to check by eye, so it is written when the window closes."""
+
+    def test_a_page_of_boxes_says_how_many(self, tmp_path: Path) -> None:
+        assert _bounds_page(tmp_path, "061").describe_panel_count() == "Page 061: 3 panels."
+
+    def test_a_page_with_outlines_says_how_many_of_them_are(self, tmp_path: Path) -> None:
+        page = _bounds_page(tmp_path, "062", with_outlines=True)
+
+        assert page.describe_panel_count() == "Page 062: 3 panels, 3 of them outlines."
+
+    def test_the_page_asked_for_is_written_last(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        pages = [_bounds_page(tmp_path, "061"), _bounds_page(tmp_path, "062", with_outlines=True)]
+        monkeypatch.setattr(spb, "_build_page_images", lambda _db, _title: pages)
+        monkeypatch.setattr(spb, "PanelBoundsViewer", FakeViewer)
+        monkeypatch.setattr(FakeViewer, "closes_on", None)
+
+        spb.show_panel_bounds(NO_DATABASE, "Frozen Gold", "062")
+
+        assert capsys.readouterr().out.splitlines() == ["Page 062: 3 panels, 3 of them outlines."]
+
+    def test_a_page_paged_on_to_is_written_after_the_page_asked_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        pages = [_bounds_page(tmp_path, "061"), _bounds_page(tmp_path, "062", with_outlines=True)]
+        monkeypatch.setattr(spb, "_build_page_images", lambda _db, _title: pages)
+        monkeypatch.setattr(spb, "PanelBoundsViewer", FakeViewer)
+        monkeypatch.setattr(FakeViewer, "closes_on", 0)
+
+        spb.show_panel_bounds(NO_DATABASE, "Frozen Gold", "062")
+
+        assert capsys.readouterr().out.splitlines() == [
+            "Page 062: 3 panels, 3 of them outlines.",
+            "Page 061: 3 panels.",
+        ]
+
+    def test_with_no_page_asked_for_only_the_page_on_screen_is_written(
+        self, tmp_path: Path
+    ) -> None:
+        page = _bounds_page(tmp_path, "061")
+
+        assert spb.get_panel_count_lines(None, page) == ["Page 061: 3 panels."]
 
 
 class FakeComic:

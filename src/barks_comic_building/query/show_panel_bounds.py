@@ -14,6 +14,11 @@ draws whichever it is given.
 The `b` key takes the bounds off the page and puts them back, to see the art they cover -
 a gutter, the corner of a frame. Each page is kept as it is, with its panels beside it,
 and the bounds are drawn on a copy as the page is shown.
+
+When the window closes, how many panels the page has is the last thing written: for the
+page asked for, and for the page on screen at the end when that is another one. The
+count is easy to forget to check by eye, and it is what tells a trace that joined two
+panels from one that found them all.
 """
 
 from dataclasses import dataclass
@@ -75,6 +80,28 @@ class BoundsPage:
         image = self.image.copy()
         draw_panel_bounds_on_image(image, self.panel_boxes)
         return image
+
+    def describe_panel_count(self) -> str:
+        """Return how many panels the page has, and how many of them are outlines."""
+        panels = self.panel_boxes.panel_boxes
+        count = f"Page {self.fanta_page}: {len(panels)} panel{'' if len(panels) == 1 else 's'}"
+        outlined = sum(1 for panel in panels if panel.outline is not None)
+        return f"{count}, {outlined} of them outlines." if outlined else f"{count}."
+
+
+def get_panel_count_lines(opened_on: BoundsPage | None, closed_on: BoundsPage) -> list[str]:
+    """Return what to write when the window closes: each page's panel count, once.
+
+    Args:
+        opened_on: The page asked for, or None when no page was asked for.
+        closed_on: The page on screen when the window closed.
+
+    Returns:
+        The page asked for's count, then the page on screen's when that is another page.
+
+    """
+    pages = [closed_on] if opened_on is None or opened_on is closed_on else [opened_on, closed_on]
+    return [page.describe_panel_count() for page in pages]
 
 
 def _load_page(png_file: Path, page_panel_boxes: PagePanelBoxes) -> Image.Image:
@@ -214,6 +241,11 @@ class PanelBoundsViewer(KivyPageViewer):
         self._bounds_pages = pages
         self.show_bounds = True
 
+    @property
+    def current_page(self) -> BoundsPage:
+        """The page on screen, or that was when the window closed."""
+        return self._bounds_pages[self._index]
+
     def toggle_bounds(self) -> None:
         """Take the bounds off the pages if they are on, else put them back."""
         self.show_bounds = not self.show_bounds
@@ -279,20 +311,26 @@ def show_panel_bounds(
         return
 
     start_page = 1
+    opened_on = None
     if start_fanta_page is not None:
         fanta_pages = [page.fanta_page for page in pages]
         if start_fanta_page in fanta_pages:
             start_page = fanta_pages.index(start_fanta_page) + 1
+            opened_on = pages[start_page - 1]
         else:
             logger.warning(
                 f'Fanta page "{start_fanta_page}" not found in "{title}"; showing first page.'
             )
 
-    PanelBoundsViewer(
+    viewer = PanelBoundsViewer(
         window_title=window_title,
         pages=pages,
         start_page=start_page,
-    ).run()
+    )
+    viewer.run()
+
+    for line in get_panel_count_lines(opened_on, viewer.current_page):
+        print(line)  # noqa: T201 -- the count is for the person at the terminal, not the log.
 
 
 app = typer.Typer()

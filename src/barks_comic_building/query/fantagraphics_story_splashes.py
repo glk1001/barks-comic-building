@@ -30,7 +30,11 @@ from barks_fantagraphics.comic_book_info import (
 from barks_fantagraphics.comics_consts import PageType
 from barks_fantagraphics.fanta_comics_info import get_fanta_volume_str
 from barks_fantagraphics.pages import get_sorted_srce_and_dest_pages
-from barks_fantagraphics.splash_pages import get_panel_area_fractions, get_splash_pages
+from barks_fantagraphics.splash_pages import (
+    PanelFractions,
+    get_panel_fractions,
+    get_splash_pages,
+)
 from comic_utils.common_typer_options import LogLevelArg, TitleArg, VolumesArg  # noqa: TC002
 
 from barks_comic_building.cli_setup import get_comic_titles, init_logging
@@ -97,7 +101,7 @@ def get_story_splashes(comic: ComicBook) -> StorySplashes:
     # Keyed by the volume's page, with the story's own page number kept alongside:
     # the exceptions are written in the story's page numbers, as the reader shows them.
     story_page_nums: dict[str, str] = {}
-    panel_fractions: dict[str, list[float]] = {}
+    panel_fractions: dict[str, list[PanelFractions]] = {}
     not_panelled = []
     for srce_page, dest_page in zip(
         srce_and_dest_pages.srce_pages, srce_and_dest_pages.dest_pages, strict=True
@@ -113,7 +117,7 @@ def get_story_splashes(comic: ComicBook) -> StorySplashes:
             continue
 
         segments = json.loads(panel_segments_file.read_text(encoding="utf-8"))
-        panel_fractions[srce_page_str] = get_panel_area_fractions(segments)
+        panel_fractions[srce_page_str] = get_panel_fractions(segments)
         story_page_nums[srce_page_str] = str(dest_page.page_num)
 
     found = get_splash_pages(panel_fractions)

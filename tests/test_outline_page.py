@@ -121,6 +121,13 @@ class TestGetPanelChanges:
         assert "GONE: old 3." in changes.describe()
         assert "check the outlines" in changes.describe()
 
+    def test_a_panel_named_to_be_dropped_is_not_said_to_be_lost(self) -> None:
+        changes = get_panel_changes([TOP, BOTTOM_L, BOTTOM_RIGHT], [TOP])
+
+        assert "Dropped: old 3." in changes.describe({3})
+        assert "GONE: old 2." in changes.describe({3})
+        assert "GONE" not in changes.describe({2, 3})
+
 
 @pytest.fixture
 def repos(tmp_path: Path) -> Repos:
@@ -140,6 +147,7 @@ def _steps(  # noqa: PLR0913 -- the options of the function under test.
     figures_checked: bool = False,
     skip: frozenset[str] = frozenset(),
     jev_held_for: tuple[str, ...] = (),
+    drop_panels: frozenset[int] = frozenset(),
 ) -> list[Step]:
     return get_follow_through_steps(
         9,
@@ -152,6 +160,7 @@ def _steps(  # noqa: PLR0913 -- the options of the function under test.
         figures_checked=figures_checked,
         skip=skip,
         jev_held_for=jev_held_for,
+        drop_panels=drop_panels,
     )
 
 
@@ -220,6 +229,13 @@ class TestGetFollowThroughSteps:
 
         assert tags.preview_argv == tags.argv[:-2]
         assert "--write" not in tags.preview_argv
+
+    def test_the_tags_step_is_told_which_panels_to_drop(self, repos: Repos) -> None:
+        tags = next(s for s in _steps(repos, drop_panels=frozenset({8, 7})) if s.name == STEP_TAGS)
+
+        for argv in (tags.argv, tags.preview_argv):
+            assert argv[argv.index("--drop-panels") + 1] == "7,8"
+        assert not any("--drop-panels" in step.argv for step in _steps(repos))
 
     def test_jev_is_asked_about_the_page_and_not_its_whole_title(self, repos: Repos) -> None:
         jev_steps = [step for step in _steps(repos, jev=True) if step.name == STEP_JEV]
@@ -838,6 +854,139 @@ class TestTheSecondStep:
         assert ran == []
         assert "has no outlines, and the page has no bounds override" in capsys.readouterr().out
 
+    @pytest.fixture
+    def page_without_its_filler(self, page: OutlinedPage) -> OutlinedPage:
+        """Return a page given outlines that leave out its last box."""
+        assert page.before_file is not None
+        page.before_file.parent.mkdir(parents=True)
+        before = {**self.BOXES, "panels": [*self.BOXES["panels"], [260, 420, 121, 90]]}
+        page.before_file.write_text(json.dumps(before))
+        page.segments_file.write_text(json.dumps(self.WITH_OUTLINES))
+        return page
+
+    def _drop(self, page: OutlinedPage, *panels: int) -> int:
+        return outline_module._follow_through(  # noqa: SLF001
+            cast("ComicsDatabase", None),
+            page,
+            jev=False,
+            search_index=False,
+            figures_checked=False,
+            skip=frozenset(),
+            dry_run=True,
+            drop_panels=frozenset(panels),
+        )
+
+    def test_a_lost_panel_stops_it_and_says_how_to_drop_one(
+        self,
+        page_without_its_filler: OutlinedPage,
+        ran: list[Step],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._drop(page_without_its_filler) == 1
+
+        assert ran == []
+        assert "add --drop-panels 3." in capsys.readouterr().out
+
+    def test_a_panel_named_to_be_dropped_does_not_stop_it(
+        self, page_without_its_filler: OutlinedPage, ran: list[Step]
+    ) -> None:
+        assert self._drop(page_without_its_filler, 3) == 0
+
+        assert [step.name for step in ran] == [STEP_TAGS]
+        assert ran[0].argv[-2:] == ("--drop-panels", "3")
+
+    def test_naming_a_panel_the_page_still_has_stops_it(
+        self,
+        page_without_its_filler: OutlinedPage,
+        ran: list[Step],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        assert self._drop(page_without_its_filler, 2, 3) == 1
+
+        assert ran == []
+        assert "--drop-panels names old 2, which the page still has" in capsys.readouterr().out
+
+
+class TestAPageOutlinedAgain:
+    """A page outlined, followed through, and outlined again without its filler.
+
+    The copy from before its first outlines has the filler as panel 2. Those outlines found
+    another panel, so in the panel tags, which followed them, it is panel 3.
+    """
+
+    FILLER = [260, 420, 121, 90]  # noqa: RUF012
+    ORIGINAL = [[20, 20, 361, 261], FILLER]  # noqa: RUF012
+    FIRST_TIME = [[20, 20, 361, 121], [20, 160, 181, 121], FILLER]  # noqa: RUF012
+    NOW = FIRST_TIME[:2]
+
+    @pytest.fixture
+    def page(self, tmp_path: Path) -> OutlinedPage:
+        override_files = PanelOverrideFiles(tmp_path / "fixes", "171")
+        segments = {
+            "size": list(PAGE_SIZE),
+            "panels": self.NOW,
+            "outlines": [L_SHAPE, IN_THE_CORNER],
+        }
+        segments_file = tmp_path / "171.json"
+        segments_file.write_text(json.dumps(segments))
+        before_file = tmp_path / "before.json"
+        before_file.write_text(json.dumps({"size": list(PAGE_SIZE), "panels": self.ORIGINAL}))
+        return OutlinedPage(
+            4, "171", tmp_path / "171.png", override_files, segments_file, before_file, tmp_path
+        )
+
+    @staticmethod
+    def _follow(
+        page: OutlinedPage, tagged: list[list[int]], drop: set[int], ran: list[Step]
+    ) -> int:
+        assert page.tags_root is not None
+        _write_tags(
+            page.tags_root / "Vol 4" / "171.json",
+            [_tag_panel(box, silhouette=0.5, things=True) for box in tagged],
+        )
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(outline_module, "run_command", lambda step: ran.append(step) or 0)
+            patch.setattr(
+                outline_module, "get_title_from_volume_page", lambda *_args: ("A Title", None)
+            )
+            return outline_module._follow_through(  # noqa: SLF001
+                cast("ComicsDatabase", _VolumeTitles()),
+                page,
+                jev=False,
+                search_index=False,
+                figures_checked=False,
+                skip=frozenset(),
+                dry_run=True,
+                drop_panels=frozenset(drop),
+            )
+
+    def test_a_panel_is_dropped_by_the_number_its_tags_have(self, page: OutlinedPage) -> None:
+        ran: list[Step] = []
+
+        assert self._follow(page, self.FIRST_TIME, {3}, ran) == 0
+
+        assert ran[0].argv[-2:] == ("--drop-panels", "3")
+
+    def test_the_number_it_had_before_that_is_refused(
+        self, page: OutlinedPage, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        ran: list[Step] = []
+
+        assert self._follow(page, self.FIRST_TIME, {2}, ran) == 1
+
+        assert ran == []
+        assert "GONE: old 3." in capsys.readouterr().out
+
+    @pytest.mark.parametrize("drop", [{3}, set()])
+    def test_it_can_be_run_again_once_the_tags_have_moved(
+        self, page: OutlinedPage, drop: set[int], capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert self._follow(page, self.NOW, drop, []) == 0
+
+        out = capsys.readouterr().out
+        assert "The panel tags are on the new panels." in out
+        assert "GONE" not in out
+
 
 def _tag_panel(box: list[int], *, silhouette: float | None, things: bool) -> dict:
     return {
@@ -1024,6 +1173,19 @@ class TestStillToDo:
         tagged = TaggedPage(6, "124", "")
 
         assert get_still_to_do(page, tagged, repos, replace(self.NOTHING, without_scores=2)) == []
+
+    def test_the_list_of_things_is_owed_after_a_drop_that_leaves_jev_nothing_to_ask(
+        self, page: OutlinedPage, repos: Repos
+    ) -> None:
+        owed = replace(self.NOTHING, dropped=(8,))
+
+        (todo,) = get_still_to_do(page, self.TAGGED, repos, owed)
+
+        assert "Old panel 8 may still be in the list" in todo
+        assert "barks-ocr-panel-things list" in todo
+        # Asking Jev writes the list too.
+        (todo,) = get_still_to_do(page, self.TAGGED, repos, replace(owed, without_scores=1))
+        assert "barks-ocr-panel-things list" not in todo
 
     def test_the_search_index_is_owed_after_a_renumbering(
         self, page: OutlinedPage, repos: Repos

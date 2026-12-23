@@ -48,6 +48,15 @@ done here - taking a re-bounded page off the list, Jev for panels that have no s
 search index after a renumbering - with the command for each, and then what was changed
 in the repositories that are under git.
 
+**A panel that is gone** from the new outlines stops the second step before anything is
+run, as its tags, lettering and notes have nowhere to go: the outlines are usually wrong.
+One that was never a panel of the story - a drawing Fantagraphics put in the empty space
+below a short gag, which the boxes took for a panel - is named with `--drop-panels 8`, by
+the number it had, and its row is left out of the panel tags. The tags step will not drop
+one that is still on the page, or that has lettering or a label. The build crops a page to
+where its panels reach, so a page whose filler was its whole bottom row is built shorter
+without it, unless an `NNN-overall-bounds-only.jpg` beside its outlines keeps the room.
+
 **A page given new bounds by hand** - an `NNN.jpg` bounds override, its segments made again
 from it - leaves the same things behind as one given outlines, and `--follow-through` brings
 them into step the same way. There is no first step for it, and so no copy of the segments
@@ -66,7 +75,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -160,8 +169,13 @@ class PanelChanges:
         """Return whether anything that names a panel by number may now name another."""
         return bool(self.has_new_numbers or self.gained or self.merged or self.lost)
 
-    def describe(self) -> str:
-        """Return the changes in a sentence or two, for a person."""
+    def describe(self, drop: Collection[int] = ()) -> str:
+        """Return the changes in a sentence or two, for a person.
+
+        Args:
+            drop: The old numbers of the panels whose tags are meant to go.
+
+        """
         if not self.is_renumbered:
             return f"All {self.new_count} panels kept their numbers; only their boxes moved."
 
@@ -170,9 +184,11 @@ class PanelChanges:
             parts.append(f"New: {_numbers(self.gained)}.")
         if self.merged:
             parts.append(f"Now pieces of a whole panel: old {_numbers(self.merged)}.")
-        if self.lost:
+        if dropped := [number for number in self.lost if number in drop]:
+            parts.append(f"Dropped: old {_numbers(dropped)}.")
+        if lost := [number for number in self.lost if number not in drop]:
             parts.append(
-                f"GONE: old {_numbers(self.lost)}. The panel tags will not be moved while a"
+                f"GONE: old {_numbers(lost)}. The panel tags will not be moved while a"
                 f" panel is lost: check the outlines."
             )
         return " ".join(parts)
@@ -327,6 +343,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
     figures_checked: bool = False,
     skip: frozenset[str] = frozenset(),
     jev_held_for: Sequence[str] = (),
+    drop_panels: Collection[int] = (),
 ) -> list[Step]:
     """List the commands that bring everything into step with a page's new panels.
 
@@ -346,6 +363,7 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
         skip: The names of steps to leave out.
         jev_held_for: Other pages of the title whose panel tags are out of step with their
             segments (see `find_out_of_step_pages`). Jev stops at them, so it is held back.
+        drop_panels: The old numbers of panels that are gone and whose tags are to go.
 
     Returns:
         The steps in the order to run them: the quick ones that can stop the rest come
@@ -382,7 +400,14 @@ def get_follow_through_steps(  # noqa: PLR0913 -- one page's inputs, all distinc
         no_search = "no panel was renumbered"
 
     rebox = _uv_run(
-        repos.ocr, "barks-ocr-panel-tags", "rebox", "--volume", str(volume), "--page", page
+        repos.ocr,
+        "barks-ocr-panel-tags",
+        "rebox",
+        "--volume",
+        str(volume),
+        "--page",
+        page,
+        *(("--drop-panels", ",".join(map(str, sorted(drop_panels)))) if drop_panels else ()),
     )
     steps = [
         Step(
@@ -886,6 +911,8 @@ class StillOwed:
         search_index: The search index was rebuilt in this run.
         jev_held_for: The other pages of its title whose panel tags are out of step, for
             which Jev, asked for, was held back.
+        dropped: The old numbers of the panels whose tags were dropped, if the list of
+            things in panels was not written again since.
 
     """
 
@@ -895,6 +922,7 @@ class StillOwed:
     is_renumbered: bool | None
     search_index: bool
     jev_held_for: tuple[str, ...] = ()
+    dropped: tuple[int, ...] = ()
 
 
 def _jev_commands(repos: Repos, tagged: TaggedPage, *, force: bool) -> list[str]:
@@ -960,6 +988,14 @@ def get_still_to_do(
             f"{owed.without_scores} of its panels have no Jev scores. Ask Jev about them (billed):"
             " without --force, only the panels with no scores are asked.\n"
             + "\n".join(f"  {command}" for command in _jev_commands(repos, tagged, force=False))
+        )
+    elif owed.dropped:
+        # Jev writes the list again when it is asked, and here there is nothing to ask it.
+        command = " ".join(_uv_run(repos.ocr, "barks-ocr-panel-things", "list"))
+        todo.append(
+            f"Old panel {_numbers(owed.dropped)} may still be in the list of things in panels."
+            f" Write the list again (it is not billed), once, after the last page:\n"
+            f"  {command}"
         )
     if not owed.search_index and owed.is_renumbered is not False:
         why = (
@@ -1085,6 +1121,52 @@ def _own_repo() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def _get_outline_changes(
+    page: OutlinedPage, tags_file: Path | None, new_panels: Sequence[RawPanel]
+) -> tuple[PanelChanges | None, bool]:
+    """Work out how a page's panels changed when it was given its outlines.
+
+    The panel tags know best until the tags step moves them. The copy of the segments from
+    before the page had outlines is older than they are if it was outlined, followed through
+    and then outlined again, and a panel can have had another number in it.
+
+    Args:
+        page: The page.
+        tags_file: Its panel tags file, or None if it has none.
+        new_panels: Its boxes as they are, each ``[x, y, w, h]``.
+
+    Returns:
+        The changes, or None if they are not known, and whether the panel tags are on the
+        new panels already.
+
+    """
+    changes = get_tags_changes(tags_file, new_panels)
+    if changes is not None:
+        return changes, False
+    before = _read_segments(page.before_file)
+    is_followed = _read_tag_panels(tags_file) is not None
+    return (None if before is None else get_panel_changes(before["panels"], new_panels)), (
+        is_followed
+    )
+
+
+def _get_drop_refusal(changes: PanelChanges, drop_panels: frozenset[int]) -> str:
+    """Return why the follow-through may not go on, or empty if it may."""
+    if still_there := sorted(drop_panels - {*changes.lost, *changes.merged}):
+        return (
+            f"--drop-panels names old {_numbers(still_there)}, which the page still has, or"
+            f" never had."
+        )
+    if lost := sorted(set(changes.lost) - drop_panels):
+        return (
+            f"a panel the page had is nowhere on it now, and its tags, lettering and notes"
+            f" have nowhere to go. Correct the outlines first. Only if it is a drawing that is"
+            f" no part of the story, add --drop-panels"
+            f" {','.join(map(str, sorted({*lost, *drop_panels})))}."
+        )
+    return ""
+
+
 def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
     comics_database: ComicsDatabase,
     page: OutlinedPage,
@@ -1094,6 +1176,7 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
     figures_checked: bool,
     skip: frozenset[str],
     dry_run: bool,
+    drop_panels: frozenset[int] = frozenset(),
 ) -> int:
     """Do the second step: bring everything that used the page's old panels into step."""
     segments = _read_segments(page.segments_file)
@@ -1131,22 +1214,19 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
             "The page has new bounds. How its panels changed is said by the tags step, which"
             " pairs the panel tags' old boxes with the new ones."
             if changes is None
-            else f"The page has new bounds. Against its panel tags' boxes: {changes.describe()}"
+            else "The page has new bounds. Against its panel tags' boxes: "
+            + changes.describe(drop_panels)
         )
     else:
-        before = _read_segments(page.before_file)
-        changes = (
-            None if before is None else get_panel_changes(before["panels"], segments["panels"])
-        )
+        changes, is_followed = _get_outline_changes(page, tags_file, segments["panels"])
         if changes is None:
             print("How the panels changed is not known: this command did not make the outlines.")
+        elif is_followed:
+            print(f"The panel tags are on the new panels. {changes.describe(changes.lost)}")
         else:
-            print(changes.describe())
-            if changes.lost:
-                print(
-                    "Nothing was run: a panel the page had is nowhere on it now, and its tags,"
-                    " lettering and notes have nowhere to go. Correct the outlines first."
-                )
+            print(changes.describe(drop_panels))
+            if refusal := _get_drop_refusal(changes, drop_panels):
+                print(f"Nothing was run: {refusal}")
                 return 1
 
     if tagged.volume != page.volume:
@@ -1178,6 +1258,7 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
         figures_checked=figures_checked,
         skip=skip,
         jev_held_for=jev_held_for,
+        drop_panels=drop_panels,
     )
     code = run_steps(steps, run_command, dry_run=dry_run)
     if code == 0 and not dry_run:
@@ -1188,10 +1269,19 @@ def _follow_through(  # noqa: PLR0913 -- the second step's inputs, all distinct.
             is_renumbered=is_renumbered,
             search_index=search_index,
             jev_held_for=jev_held_for,
+            dropped=() if jev and not jev_held_for else tuple(sorted(drop_panels)),
         )
         _print_still_to_do(get_still_to_do(page, tagged, repos, owed))
         _print_uncommitted(comics_database, page.volume)
     return code
+
+
+def _parse_drop_panels(drop_panels_str: str) -> frozenset[int]:
+    numbers = [number.strip() for number in drop_panels_str.split(",") if number.strip()]
+    if not all(number.isdecimal() for number in numbers):
+        msg = f'--drop-panels takes panel numbers, such as 8 or 7,8, not "{drop_panels_str}".'
+        raise typer.BadParameter(msg)
+    return frozenset(int(number) for number in numbers)
 
 
 app = typer.Typer()
@@ -1240,6 +1330,13 @@ def main(  # noqa: PLR0913
         help="Second step: the wiki's figures that named a renumbered panel have been"
         " corrected, so rebuild its index without stopping for them.",
     ),
+    drop_panels_str: str = typer.Option(
+        "",
+        "--drop-panels",
+        help="Second step: panels that are gone from the page and were never part of the"
+        " story, by their old numbers, e.g. 8. Their panel tags are left out. One with"
+        " lettering or a label is not dropped.",
+    ),
     skip_str: str = typer.Option(
         "",
         "--skip",
@@ -1264,6 +1361,10 @@ def main(  # noqa: PLR0913
     if follow_through and (panels is not None or image_file is not None or force):
         msg = "--panels, --image and --force belong to the first step, not --follow-through."
         raise typer.BadParameter(msg)
+    drop_panels = _parse_drop_panels(drop_panels_str)
+    if drop_panels and not follow_through:
+        msg = "--drop-panels belongs to --follow-through, not the first step."
+        raise typer.BadParameter(msg)
 
     page_str = get_page_str(fanta_page)
     comics_database, titles = get_comic_titles(str(volume), "")
@@ -1280,6 +1381,7 @@ def main(  # noqa: PLR0913
             figures_checked=figures_checked,
             skip=skip,
             dry_run=dry_run,
+            drop_panels=drop_panels,
         )
     else:
         assert panels is not None

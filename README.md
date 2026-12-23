@@ -224,6 +224,20 @@ nothing if the order does not number the `--panels` it was given.
 The second step runs these in order, printing each command first and stopping at the first that
 fails. Every one is safe to run again.
 
+A panel that is **gone** from the new outlines stops the follow-through before it runs anything.
+Usually the outlines are wrong. One that was never part of the story - the pale drawing
+Fantagraphics put in the empty space below a short gag - is named by its old number, and its row
+is left out of the panel tags:
+
+```bash
+just outline-page 16 158 --follow-through --drop-panels 9
+```
+
+It is refused for a panel that is still on the page, or that has lettering or a label. The build
+crops a page to where its panels reach, so a page whose filler was its whole bottom row is built
+shorter without it. To keep the page as it was, put an `NNN-overall-bounds-only.jpg` beside its
+outlines: the page with one frame drawn round everything that is to be kept.
+
 A page given **new bounds by hand** instead (an `NNN.jpg` in `bounded/`, its segments made again
 with `just panels`) leaves the same things behind, and `just outline-page V P --follow-through`
 brings them into step too. It has no first step, so no copy of the segments as they were: how

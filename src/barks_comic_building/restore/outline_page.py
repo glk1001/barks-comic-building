@@ -718,14 +718,13 @@ def get_traced_panels(
 def _find_outlined_page(
     comics_database: ComicsDatabase, titles: list[str], volume: int, page_str: str, work_dir: Path
 ) -> OutlinedPage:
-    srce_file, override_files = find_page(comics_database, titles, volume, page_str)
-    segments_dir = Path(comics_database.get_fantagraphics_panel_segments_volume_dir(volume))
+    files = find_page(comics_database, titles, volume, page_str)
     return OutlinedPage(
         volume,
         page_str,
-        srce_file,
-        override_files,
-        segments_dir / f"{page_str}.json",
+        files.srce_file,
+        files.override_files,
+        files.segments_file,
         get_before_file(work_dir, volume, page_str),
         get_tags_root(comics_database),
     )

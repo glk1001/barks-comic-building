@@ -22,6 +22,7 @@ edges enclose. Kumiko goes on to reduce those contours to rectangles, and this d
 
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import cv2 as cv
 import numpy as np
@@ -281,10 +282,19 @@ def write_page_outlines(  # noqa: PLR0913
     return outlines
 
 
+class PageFiles(NamedTuple):
+    """Where a volume page's files are."""
+
+    srce_file: Path
+    override_files: PanelOverrideFiles
+    # Under the collection's volume and page for a one-pager only ever restored there.
+    segments_file: Path
+
+
 def find_page(
     comics_database: ComicsDatabase, titles: list[str], volume: int, page_str: str
-) -> tuple[Path, PanelOverrideFiles]:
-    """Return a volume page's image and where its overrides go.
+) -> PageFiles:
+    """Return a volume page's image, its panel segments and where its overrides go.
 
     Found the way `barks-batch-panel-bounds` finds it, so that the outlines are traced on
     the image that command would have given Kumiko, and are written where it will look.
@@ -296,14 +306,18 @@ def find_page(
         page_str: The page's number in the volume, zero-padded.
 
     Returns:
-        The page's image, and its override files.
+        The page's image, its override files and its segments file.
 
     Raises:
         typer.BadParameter: The page is not a panel page of the volume.
 
     """
     pages = {
-        srce_file: comics_database.get_panel_override_files(title_pages.volume, int(dest_file.stem))
+        srce_file: PageFiles(
+            srce_file,
+            comics_database.get_panel_override_files(title_pages.volume, int(dest_file.stem)),
+            dest_file,
+        )
         for title_pages in get_titles_to_process(comics_database, titles, {page_str})
         for srce_file, dest_file in title_pages.page_pairs
     }
@@ -312,7 +326,7 @@ def find_page(
         msg = f"Volume {volume} page {page_str} is {len(pages)} pages: {sorted(pages)}."
         raise typer.BadParameter(msg)
 
-    return next(iter(pages.items()))
+    return next(iter(pages.values()))
 
 
 app = typer.Typer()
@@ -347,7 +361,7 @@ def main(  # noqa: PLR0913
     page_str = get_page_str(fanta_page)
     comics_database, titles = get_comic_titles(str(volume), "")
     titles += [ENUM_TO_STR_TITLE[title] for title in one_pagers_on_pages([volume], {page_str})]
-    srce_file, override_files = find_page(comics_database, titles, volume, page_str)
+    srce_file, override_files, _ = find_page(comics_database, titles, volume, page_str)
 
     try:
         write_page_outlines(

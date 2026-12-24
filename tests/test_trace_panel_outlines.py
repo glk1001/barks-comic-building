@@ -27,6 +27,7 @@ from barks_comic_building.restore import trace_panel_outlines as trace_module
 from barks_comic_building.restore.batch_panel_bounds import TitlePages
 from barks_comic_building.restore.trace_panel_outlines import (
     OutlinesNotWrittenError,
+    PageFiles,
     find_page,
     format_outlines,
     get_traced_image_file,
@@ -426,9 +427,7 @@ class FakeDatabase:
 
 class TestFindPage:
     @staticmethod
-    def _find(
-        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, jobs: list[TitlePages]
-    ) -> tuple[Path, PanelOverrideFiles]:
+    def _find(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, jobs: list[TitlePages]) -> PageFiles:
         monkeypatch.setattr(trace_module, "get_titles_to_process", lambda *_args: jobs)
         database = cast("ComicsDatabase", FakeDatabase(tmp_path))
 
@@ -439,12 +438,22 @@ class TestFindPage:
     ) -> None:
         srce, dest = tmp_path / "restored" / "062.png", tmp_path / "segments" / "062.json"
 
-        srce_file, override_files = self._find(
-            monkeypatch, tmp_path, [TitlePages("A Title", 22, [(srce, dest)])]
-        )
+        files = self._find(monkeypatch, tmp_path, [TitlePages("A Title", 22, [(srce, dest)])])
 
-        assert srce_file == srce
-        assert override_files == PanelOverrideFiles(tmp_path / "22", "062")
+        assert files.srce_file == srce
+        assert files.override_files == PanelOverrideFiles(tmp_path / "22", "062")
+        assert files.segments_file == dest
+
+    def test_a_one_pager_restored_in_the_collection_has_its_segments_there(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        # Asked for as Vol. 22 page 062, but its files are the collection's.
+        srce, dest = tmp_path / "restored" / "606.png", tmp_path / "vol-1" / "606.json"
+
+        files = self._find(monkeypatch, tmp_path, [TitlePages("A One-Pager", 1, [(srce, dest)])])
+
+        assert files.srce_file == srce
+        assert files.segments_file == dest
 
     def test_a_one_pager_its_story_also_owns_is_one_page(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -455,9 +464,7 @@ class TestFindPage:
             TitlePages("A One-Pager", 22, [(srce, dest)]),
         ]
 
-        srce_file, _override_files = self._find(monkeypatch, tmp_path, jobs)
-
-        assert srce_file == srce
+        assert self._find(monkeypatch, tmp_path, jobs).srce_file == srce
 
     def test_two_different_pages_are_refused(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
